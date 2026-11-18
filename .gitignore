@@ -1,0 +1,21 @@
+﻿# Ignore everything in 'final year project' by default
+/*
+
+# Explicitly allow ONLY .gitignore, landing_page, and Backend_Demo
+!.gitignore
+!landing_page/
+!Backend_Demo/
+
+# Block secrets, dependencies, and build caches inside allowed folders
+**/.env
+**/.env.local
+**/.env*.local
+**/node_modules/
+**/.next/
+**/out/
+**/__pycache__/
+**/*.py[cod]
+**/venv/
+**/.venv/
+**/.DS_Store
+**/Thumbs.db

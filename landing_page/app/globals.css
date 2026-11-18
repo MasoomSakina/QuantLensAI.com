@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-background: #060B13;
+  --color-brand-surface: #0F1B29;
+  --color-brand-border: #1E3A4C;
+  --color-brand-emerald: #10D692;
+  --color-brand-cyan: #1AD1D7;
+  --color-brand-textPrimary: #FFFFFF;
+  --color-brand-textSecondary: #94A3B8;
+}
+
+html {
+  scroll-behavior: smooth;
+}

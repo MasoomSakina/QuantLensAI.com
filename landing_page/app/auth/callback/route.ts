@@ -1,0 +1,72 @@
+﻿import { NextResponse } from 'next/server';
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+
+export async function GET(request: Request) {
+  const requestUrl = new URL(request.url);
+  const code = requestUrl.searchParams.get('code');
+  const oauthError =
+    requestUrl.searchParams.get('error_description') ||
+    requestUrl.searchParams.get('error');
+  const origin = requestUrl.origin;
+
+  if (oauthError) {
+    return NextResponse.redirect(
+      `${origin}/login?error_description=${encodeURIComponent(oauthError)}`
+    );
+  }
+
+  if (!code) {
+    return NextResponse.redirect(`${origin}/login`);
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const supabaseKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+    '';
+
+  const cookieStore = await cookies();
+  const supabase = createServerClient(supabaseUrl, supabaseKey, {
+    cookies: {
+      getAll() {
+        return cookieStore.getAll();
+      },
+      setAll(cookiesToSet) {
+        try {
+          cookiesToSet.forEach(({ name, value, options }) =>
+            cookieStore.set(name, value, options)
+          );
+        } catch {
+          // Ignored if called outside a mutable cookie context
+        }
+      },
+    },
+  });
+
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+
+  if (error) {
+    return NextResponse.redirect(
+      `${origin}/login?error_description=${encodeURIComponent(error.message)}`
+    );
+  }
+
+  if (data?.user?.email) {
+    try {
+      await fetch(`${origin}/api/auth/welcome-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: data.user.email,
+          fullName:
+            data.user.user_metadata?.full_name || data.user.email.split('@')[0],
+        }),
+      });
+    } catch (err) {
+      console.error('Failed to trigger welcome email on OAuth callback:', err);
+    }
+  }
+
+  return NextResponse.redirect(`${origin}/dashboard`);
+}
