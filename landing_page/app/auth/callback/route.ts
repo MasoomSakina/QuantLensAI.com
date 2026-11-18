@@ -2,13 +2,30 @@
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 
+function getPublicOrigin(request: Request): string {
+  const requestUrl = new URL(request.url);
+  const forwardedHost = request.headers.get('x-forwarded-host');
+  const forwardedProto = request.headers.get('x-forwarded-proto') || 'https';
+
+  if (forwardedHost) {
+    return `${forwardedProto}://${forwardedHost}`;
+  }
+
+  const host = request.headers.get('host');
+  if (host && !host.includes('localhost') && !host.startsWith('127.0.0.1')) {
+    return `https://${host}`;
+  }
+
+  return requestUrl.origin;
+}
+
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
   const oauthError =
     requestUrl.searchParams.get('error_description') ||
     requestUrl.searchParams.get('error');
-  const origin = requestUrl.origin;
+  const origin = getPublicOrigin(request);
 
   if (oauthError) {
     return NextResponse.redirect(
