@@ -186,13 +186,6 @@ export default function UnifiedClientPortal() {
   const [curveSliceMode, setCurveSliceMode] = useState<'all' | '7d' | '30d' | 'last10' | 'custom'>('all');
   const [hoveredPointIdx, setHoveredPointIdx] = useState<number | null>(null);
 
-  // --- Closed Trades Table Filter States ---
-  const [selectedSymbol, setSelectedSymbol] = useState<string>('ALL');
-  const [tradeDateFilter, setTradeDateFilter] = useState<string>('');
-  const [tradeTimeFrom, setTradeTimeFrom] = useState<string>('');
-  const [tradeTimeTo, setTradeTimeTo] = useState<string>('');
-  const [tradeRowLimit, setTradeRowLimit] = useState<number>(10);
-
   // --- Live Supabase Reports State ---
   const [reports, setReports] = useState<DistributedReport[]>([]);
   const [loadingReports, setLoadingReports] = useState<boolean>(false);
@@ -373,10 +366,7 @@ export default function UnifiedClientPortal() {
 
   // --- Performance Data & Dynamic Equity Curve Calculations ---
   const pKpis = portfolioData?.kpis;
-  const rawTrades = useMemo(
-    () => portfolioData?.all_trades || portfolioData?.rolling_trades || [],
-    [portfolioData]
-  );
+  const rollingTrades = useMemo(() => portfolioData?.rolling_trades || [], [portfolioData]);
   const rawCurve = useMemo(() => portfolioData?.equity_curve || [], [portfolioData]);
 
   // Available date bounds from equity curve
@@ -536,63 +526,6 @@ export default function UnifiedClientPortal() {
     hoveredPointIdx !== null && chartGeometry.points[hoveredPointIdx]
       ? chartGeometry.points[hoveredPointIdx]
       : chartGeometry.points[chartGeometry.points.length - 1] || null;
-
-  // --- Per-Symbol Counts & Filtered Closed Trades Table ---
-  const symbolCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    rawTrades.forEach((t) => {
-      const sym = t.symbol.trim().toUpperCase();
-      map.set(sym, (map.get(sym) || 0) + 1);
-    });
-    return Array.from(map.entries()).map(([symbol, count]) => ({
-      symbol,
-      label: formatInstrumentLabel(symbol),
-      count,
-    }));
-  }, [rawTrades]);
-
-  const matchingTrades = useMemo(() => {
-    return rawTrades.filter((t) => {
-      const sym = t.symbol.trim().toUpperCase();
-      if (selectedSymbol !== 'ALL' && sym !== selectedSymbol) {
-        return false;
-      }
-
-      if (tradeDateFilter) {
-        const tDate = extractDatePart(t.timestamp);
-        if (tDate !== tradeDateFilter) return false;
-      }
-
-      if (tradeTimeFrom || tradeTimeTo) {
-        const tTime = extractTimeHHMM(t.timestamp);
-        if (!tTime) return false;
-        if (tradeTimeFrom && tTime < tradeTimeFrom) return false;
-        if (tradeTimeTo && tTime > tradeTimeTo) return false;
-      }
-
-      return true;
-    });
-  }, [rawTrades, selectedSymbol, tradeDateFilter, tradeTimeFrom, tradeTimeTo]);
-
-  const visibleTrades = useMemo(() => {
-    if (tradeRowLimit <= 0) return matchingTrades;
-    return matchingTrades.slice(0, tradeRowLimit);
-  }, [matchingTrades, tradeRowLimit]);
-
-  const filteredTradesNetPnl = useMemo(() => {
-    return matchingTrades.reduce((acc, t) => acc + (Number(t.realized_pnl) || 0), 0);
-  }, [matchingTrades]);
-
-  const hasActiveTradeFilters =
-    selectedSymbol !== 'ALL' || Boolean(tradeDateFilter) || Boolean(tradeTimeFrom) || Boolean(tradeTimeTo);
-
-  const resetTradeFilters = () => {
-    setSelectedSymbol('ALL');
-    setTradeDateFilter('');
-    setTradeTimeFrom('');
-    setTradeTimeTo('');
-    setTradeRowLimit(10);
-  };
 
   // Risk metrics references
   const rKpis = riskData?.kpis;
@@ -983,158 +916,20 @@ export default function UnifiedClientPortal() {
             </div>
 
             {/* ===================================================================== */}
-            {/* FILTERABLE CLOSED TRADES LEDGER (PER SYMBOL, PER DAY, PER TIME)       */}
+            {/* CLOSED TRADES EXECUTION LEDGER                                        */}
             {/* ===================================================================== */}
             <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-              {/* Top Title + Summary Bar */}
-              <div className="px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200 gap-3">
+              <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 gap-2">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
                     Closed Trades Execution Ledger
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Showing <strong className="text-slate-800">{visibleTrades.length}</strong> of{' '}
-                    <strong className="text-slate-800">{matchingTrades.length}</strong> matching trades (FIFO Reverse Chronological)
+                    Rolling Execution History (FIFO Reverse Chronological)
                   </p>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="rounded bg-slate-100 px-3 py-1.5 text-xs font-mono font-bold text-slate-700 border border-slate-200">
-                    Filtered PnL:{' '}
-                    <span className={filteredTradesNetPnl >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                      {filteredTradesNetPnl >= 0 ? '+' : '-'}$
-                      {Math.abs(filteredTradesNetPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </span>
-                  </span>
-
-                  {hasActiveTradeFilters && (
-                    <button
-                      type="button"
-                      onClick={resetTradeFilters}
-                      className="rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 transition"
-                    >
-                      ✕ Clear Filters
-                    </button>
-                  )}
-                </div>
               </div>
 
-              {/* Per-Instrument Trade Count Pills */}
-              <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mr-1">
-                  Instruments:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSymbol('ALL')}
-                  className={`px-3 py-1 rounded-full text-xs font-bold transition border ${
-                    selectedSymbol === 'ALL'
-                      ? 'bg-[#0B1121] text-white border-[#0B1121] shadow-2xs'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  All ({rawTrades.length})
-                </button>
-                {symbolCounts.map((item) => (
-                  <button
-                    key={item.symbol}
-                    type="button"
-                    onClick={() => setSelectedSymbol(item.symbol)}
-                    className={`px-3 py-1 rounded-full text-xs font-bold transition border font-mono ${
-                      selectedSymbol === item.symbol
-                        ? 'bg-[#0F766E] text-white border-[#0F766E] shadow-2xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {item.label} <span className="opacity-80">({item.count})</span>
-                  </button>
-                ))}
-              </div>
-
-              {/* Multi-Filter Controls: Symbol Dropdown, Specific Day, Time Range & Row Count */}
-              <div className="px-6 py-3.5 bg-white border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {/* 1. Symbol / Instrument Dropdown */}
-                <div>
-                  <label htmlFor="filter-symbol" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Symbol / Instrument
-                  </label>
-                  <select
-                    id="filter-symbol"
-                    value={selectedSymbol}
-                    onChange={(e) => setSelectedSymbol(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#0F766E] focus:bg-white focus:outline-none"
-                  >
-                    <option value="ALL">All Instruments ({rawTrades.length})</option>
-                    {symbolCounts.map((item) => (
-                      <option key={item.symbol} value={item.symbol}>
-                        {item.label} — {item.count} {item.count === 1 ? 'trade' : 'trades'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* 2. Per-Day Date Filter */}
-                <div>
-                  <label htmlFor="filter-day" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Filter by Day (UTC)
-                  </label>
-                  <input
-                    id="filter-day"
-                    type="date"
-                    value={tradeDateFilter}
-                    onChange={(e) => setTradeDateFilter(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-800 focus:border-[#0F766E] focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                {/* 3. Per-Time Start (UTC) */}
-                <div>
-                  <label htmlFor="filter-time-from" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Time From (UTC)
-                  </label>
-                  <input
-                    id="filter-time-from"
-                    type="time"
-                    value={tradeTimeFrom}
-                    onChange={(e) => setTradeTimeFrom(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-800 focus:border-[#0F766E] focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                {/* 4. Per-Time End (UTC) */}
-                <div>
-                  <label htmlFor="filter-time-to" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Time To (UTC)
-                  </label>
-                  <input
-                    id="filter-time-to"
-                    type="time"
-                    value={tradeTimeTo}
-                    onChange={(e) => setTradeTimeTo(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-800 focus:border-[#0F766E] focus:bg-white focus:outline-none"
-                  />
-                </div>
-
-                {/* 5. Trade Count Limit (Last 10, 25, 50, All) */}
-                <div>
-                  <label htmlFor="filter-limit" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                    Show Trades
-                  </label>
-                  <select
-                    id="filter-limit"
-                    value={tradeRowLimit}
-                    onChange={(e) => setTradeRowLimit(Number(e.target.value))}
-                    className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-[#0F766E] focus:bg-white focus:outline-none"
-                  >
-                    <option value={10}>Last 10 Trades</option>
-                    <option value={25}>Last 25 Trades</option>
-                    <option value={50}>Last 50 Trades</option>
-                    <option value={0}>All Matching Trades</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Trades Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -1146,14 +941,14 @@ export default function UnifiedClientPortal() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-                    {visibleTrades.length === 0 ? (
+                    {rollingTrades.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="py-10 px-6 text-center text-slate-500">
-                          No closed trades match the selected instrument, day, or time filter.
+                          No closed trades recorded yet.
                         </td>
                       </tr>
                     ) : (
-                      visibleTrades.map((t, idx) => {
+                      rollingTrades.map((t, idx) => {
                         const dateStr = extractDatePart(t.timestamp) || t.timestamp;
                         const timeStr = extractTimeHHMM(t.timestamp);
                         return (
