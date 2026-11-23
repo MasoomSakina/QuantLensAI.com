@@ -209,7 +209,7 @@ export default function ConsoleShell({
                   src={brandLogoSrc}
                   alt={`${brandTitle} Logo`}
                   fill
-                  sizes="36px"
+                  sizes="200px" unoptimized
                   className="object-cover scale-[1.65]"
                   priority
                 />
