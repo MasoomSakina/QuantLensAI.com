@@ -112,9 +112,7 @@ export default function LoginPage() {
         {/* Brand Header */}
         <div className="text-center mb-8">
           <Link href="/" className="inline-flex items-center gap-2 mb-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded border border-[#1E3A4C] bg-[#0F1B29] font-bold text-[#1AD1D7] shadow-sm">
-              M
-            </div>
+            <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-lg border border-[#1E3A4C] bg-[#060B13] shadow-sm"><img src="/logo.png" alt="QuantLensAI Logo" className="h-full w-full object-cover scale-[1.65]" /></div>
             <span className="text-2xl font-black tracking-tight text-[#FFFFFF]">
               QuantLens<span className="text-[#10D692]">AI</span>
             </span>
@@ -183,8 +181,8 @@ export default function LoginPage() {
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Masoom Sakina"
-                  className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 text-[#FFFFFF] placeholder-[#1E3A4C] focus:border-[#10D692] focus:outline-none"
+                  placeholder="Enter your name"
+                  className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 text-[#FFFFFF] placeholder-[#64748B] focus:border-[#10D692] focus:outline-none"
                 />
               </div>
             )}
@@ -196,8 +194,8 @@ export default function LoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="investor@quantlensai.com"
-                className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 text-[#FFFFFF] placeholder-[#1E3A4C] focus:border-[#10D692] focus:outline-none"
+                placeholder="Enter your email"
+                className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 text-[#FFFFFF] placeholder-[#64748B] focus:border-[#10D692] focus:outline-none"
               />
             </div>
 
@@ -209,8 +207,8 @@ export default function LoginPage() {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 pr-10 text-[#FFFFFF] placeholder-[#1E3A4C] focus:border-[#10D692] focus:outline-none [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                  placeholder="Enter your password"
+                  className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 pr-10 text-[#FFFFFF] placeholder-[#64748B] focus:border-[#10D692] focus:outline-none [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
                 />
                 <button
                   type="button"
