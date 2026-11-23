@@ -37,7 +37,7 @@ export default function ConsoleShell({
   brandTitle,
   brandAccent = '',
   brandSubtitle,
-  brandLogoSrc = '/logo.png',
+  brandLogoSrc = '/ql-logo.png',
   userEmail,
   headerBgClass = 'bg-[#0B1121]',
   accentBorderClass = 'border-[#10D692]',
@@ -210,7 +210,7 @@ export default function ConsoleShell({
                   alt={`${brandTitle} Logo`}
                   fill
                   sizes="36px"
-                  className="object-cover scale-[1.12]"
+                  className="object-cover scale-[1.65]"
                   priority
                 />
               </div>
