@@ -11,7 +11,7 @@ export default function Navbar() {
           <div className="relative h-10 w-10 overflow-hidden rounded-xl border border-brand-border bg-[#0b1322] shadow-sm transition-transform group-hover:scale-105">
             <Image
               src="/logo.png"
-              alt="MarketLensAI Logo"
+              alt="QuantLensAI Logo"
               fill
               className="object-cover scale-[1.12]"
               priority
@@ -19,7 +19,7 @@ export default function Navbar() {
           </div>
           <div className="flex flex-col">
             <span className="text-xl font-bold leading-none tracking-tight text-brand-textPrimary transition-colors group-hover:text-brand-emerald">
-              MarketLens<span className="text-brand-emerald">AI</span>
+              QuantLens<span className="text-brand-emerald">AI</span>
             </span>
             <span className="mt-1 text-[8.5px] font-medium uppercase tracking-[0.065em] text-brand-textSecondary">
               Systematic Risk Premia

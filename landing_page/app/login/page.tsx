@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 export const dynamic = 'force-dynamic';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -116,7 +116,7 @@ export default function LoginPage() {
               M
             </div>
             <span className="text-2xl font-black tracking-tight text-[#FFFFFF]">
-              MarketLens<span className="text-[#10D692]">AI</span>
+              QuantLens<span className="text-[#10D692]">AI</span>
             </span>
           </Link>
           <h2 className="text-lg font-bold tracking-tight text-[#94A3B8]">
@@ -196,7 +196,7 @@ export default function LoginPage() {
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="investor@marketlens.ai"
+                placeholder="investor@quantlensai.com"
                 className="w-full rounded-md border border-[#1E3A4C] bg-[#060B13] px-3 py-2 text-[#FFFFFF] placeholder-[#1E3A4C] focus:border-[#10D692] focus:outline-none"
               />
             </div>

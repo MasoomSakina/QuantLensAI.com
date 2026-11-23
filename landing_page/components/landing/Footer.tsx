@@ -14,20 +14,20 @@ export default function Footer() {
               <div className="relative h-10 w-10 overflow-hidden rounded-md">
                 <Image
                   src="/logo.png"
-                  alt="MarketLensAI Logo"
+                  alt="QuantLensAI Logo"
                   fill
                   className="object-cover"
                 />
               </div>
               <div>
                 <span className="text-xl font-bold tracking-tight text-brand-textPrimary">
-                  MarketLens<span className="text-brand-emerald">AI</span>
+                  QuantLens<span className="text-brand-emerald">AI</span>
                 </span>
               </div>
             </div>
             
             <p className="mt-5 max-w-sm text-sm leading-relaxed text-brand-textSecondary">
-              MarketLensAI is an Adaptive Framework that constantly evaluates market risk, giving you complete clarity behind every decision.
+              QuantLensAI is an Adaptive Framework that constantly evaluates market risk, giving you complete clarity behind every decision.
             </p>
           </div>
 
@@ -55,7 +55,7 @@ export default function Footer() {
           </p>
           
           <div className="mt-8 flex flex-col justify-between gap-4 border-t border-brand-border/60 pt-6 text-brand-textSecondary/80 sm:flex-row sm:items-center">
-            <span>© 2026 MarketLensAI. All rights reserved.</span>
+            <span>© 2026 QuantLensAI. All rights reserved.</span>
             <span className="font-mono text-[10px] uppercase tracking-wider">Strict UTC Execution Standards Enforced</span>
           </div>
         </div>

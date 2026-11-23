@@ -618,7 +618,7 @@ export default function UnifiedClientPortal() {
     <ConsoleShell
       navItems={clientNavItems}
       bottomItems={clientBottomItems}
-      brandTitle="MarketLens"
+      brandTitle="QuantLens"
       brandAccent="AI"
       brandSubtitle="Client Portal"
       brandBadgeText="M"

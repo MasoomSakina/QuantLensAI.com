@@ -121,7 +121,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     <ConsoleShell
       navItems={adminNavItems}
       bottomItems={adminBottomItems}
-      brandTitle="MarketLensAdmin"
+      brandTitle="QuantLensAdmin"
       brandSubtitle="Master Control Center"
       brandBadgeText="A"
       userEmail={adminEmail}

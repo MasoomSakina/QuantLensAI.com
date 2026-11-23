@@ -19,19 +19,19 @@ function buildIcsInvite(params: {
   return [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//MarketLensAI//Institutional Briefing//EN',
+    'PRODID:-//QuantLensAI//Institutional Briefing//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:REQUEST',
     'BEGIN:VEVENT',
-    `UID:${params.uid}@marketlensai.com`,
+    `UID:${params.uid}@quantlensai.com`,
     `DTSTAMP:${formatIcsDate(new Date().toISOString())}`,
     `DTSTART:${formatIcsDate(params.startIso)}`,
     `DTEND:${formatIcsDate(params.endIso)}`,
     `SUMMARY:${params.summary}`,
     `DESCRIPTION:${params.description.replace(/\r?\n/g, '\\n')}`,
-    `ORGANIZER;CN=MarketLensAI Desk:mailto:${params.organizerEmail}`,
+    `ORGANIZER;CN=QuantLensAI Desk:mailto:${params.organizerEmail}`,
     `ATTENDEE;CN=${params.attendeeName};RSVP=TRUE:mailto:${params.attendeeEmail}`,
-    `ATTENDEE;CN=MarketLensAI Admin;RSVP=TRUE:mailto:${params.organizerEmail}`,
+    `ATTENDEE;CN=QuantLensAI Admin;RSVP=TRUE:mailto:${params.organizerEmail}`,
     'STATUS:CONFIRMED',
     'END:VEVENT',
     'END:VCALENDAR',
@@ -103,7 +103,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const eventSummary = `MarketLensAI Institutional Consultation — ${fullName}`;
+    const eventSummary = `QuantLensAI Institutional Consultation — ${fullName}`;
     const eventDescription = [
       `Investor: ${fullName} (${email})`,
       `Scheduled Time: ${appointmentDate} at ${timeSlot} UTC (30 mins)`,
@@ -136,7 +136,7 @@ export async function POST(request: Request) {
             end: { dateTime: endIso, timeZone: 'UTC' },
             attendees: [
               { email, displayName: fullName },
-              { email: adminEmail, displayName: 'MarketLensAI Admin' },
+              { email: adminEmail, displayName: 'QuantLensAI Admin' },
             ],
             reminders: {
               useDefault: false,
@@ -169,10 +169,10 @@ export async function POST(request: Request) {
 
     const htmlBody = `
       <div style="font-family: Arial, sans-serif; background-color: #060B13; color: #FFFFFF; padding: 28px; border-radius: 12px; max-width: 560px;">
-        <h2 style="color: #10D692; margin-top: 0;">MarketLensAI — Consultation Confirmed</h2>
+        <h2 style="color: #10D692; margin-top: 0;">QuantLensAI — Consultation Confirmed</h2>
         <p style="color: #CBD5E1; font-size: 14px;">Dear ${fullName},</p>
         <p style="color: #CBD5E1; font-size: 14px; line-height: 1.6;">
-          Your 30-minute institutional briefing with the MarketLensAI quantitative desk has been scheduled.
+          Your 30-minute institutional briefing with the QuantLensAI quantitative desk has been scheduled.
         </p>
         <div style="background-color: #0F1B29; border: 1px solid #1E3A4C; border-radius: 8px; padding: 16px; margin: 18px 0; font-size: 13px;">
           <p style="margin: 6px 0;"><strong style="color: #94A3B8;">Date:</strong> ${appointmentDate}</p>
@@ -196,13 +196,13 @@ export async function POST(request: Request) {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            from: process.env.RESEND_FROM_EMAIL || 'MarketLensAI <onboarding@resend.dev>',
+            from: process.env.RESEND_FROM_EMAIL || 'QuantLensAI <onboarding@resend.dev>',
             to: [email, adminEmail],
-            subject: `Confirmed: MarketLensAI Consultation (${appointmentDate} at ${timeSlot} UTC)`,
+            subject: `Confirmed: QuantLensAI Consultation (${appointmentDate} at ${timeSlot} UTC)`,
             html: htmlBody,
             attachments: [
               {
-                filename: 'marketlensai-consultation.ics',
+                filename: 'quantlensai-consultation.ics',
                 content: Buffer.from(icsContent).toString('base64'),
               },
             ],
@@ -228,12 +228,12 @@ export async function POST(request: Request) {
         });
 
         await transporter.sendMail({
-          from: `"MarketLensAI" <${process.env.SMTP_USER}>`,
+          from: `"QuantLensAI" <${process.env.SMTP_USER}>`,
           to: `${email}, ${adminEmail}`,
-          subject: `Confirmed: MarketLensAI Consultation (${appointmentDate} at ${timeSlot} UTC)`,
+          subject: `Confirmed: QuantLensAI Consultation (${appointmentDate} at ${timeSlot} UTC)`,
           html: htmlBody,
           icalEvent: {
-            filename: 'marketlensai-consultation.ics',
+            filename: 'quantlensai-consultation.ics',
             method: 'REQUEST',
             content: icsContent,
           },

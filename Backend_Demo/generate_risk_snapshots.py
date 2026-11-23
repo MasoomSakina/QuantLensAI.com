@@ -3,7 +3,7 @@
 generate_risk_snapshots.py
 Quantitative Risk Engine & 2024 Daily Snapshot Generator.
 Produces continuous, dynamically fluctuating daily EOD risk payloads
-for the MarketLensAI Risk Monitoring interface.
+for the QuantLensAI Risk Monitoring interface.
 """
 
 import os

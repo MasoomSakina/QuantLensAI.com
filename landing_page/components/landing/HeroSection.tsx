@@ -41,7 +41,7 @@ export default function HeroSection() {
           </h1>
 
           <p className="mx-auto mt-4 max-w-4xl text-base leading-relaxed text-brand-textSecondary sm:text-lg sm:leading-8">
-            At MarketLensAI, our adaptive framework continuously evaluates real-time market risk to protect your capital and ensure complete operational transparency.
+            At QuantLensAI, our adaptive framework continuously evaluates real-time market risk to protect your capital and ensure complete operational transparency.
           </p>
 
           {/* Centered Single Button Container */}

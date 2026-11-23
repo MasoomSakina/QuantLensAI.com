@@ -5,7 +5,7 @@ import './globals.css';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'MarketLensAI - Adaptive Market Prediction',
+  title: 'QuantLensAI - Adaptive Market Prediction',
   description: 'Systematic capital preservation engine driven by tri-layered meta-labeling.',
 };
 

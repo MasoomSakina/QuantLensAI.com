@@ -395,7 +395,7 @@ export default function AppointmentCTA() {
                     <strong className="text-white">{timeSlot} UTC</strong>.
                   </p>
                   <ul className="mt-3 space-y-1 text-[11px] text-slate-300">
-                    <li>• Saved to MarketLensAI booking ledger</li>
+                    <li>• Saved to QuantLensAI booking ledger</li>
                     <li>
                       • {bookingResult.calendarSynced
                         ? 'Added to both your and the admin Google Calendar'

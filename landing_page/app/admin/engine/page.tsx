@@ -104,7 +104,7 @@ export default function AdminEnginePage() {
             Playback Engine Controller
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage the central MarketLensAI simulation clock. This dictates the state for all active client dashboards.
+            Manage the central QuantLensAI simulation clock. This dictates the state for all active client dashboards.
           </p>
         </div>
         <div

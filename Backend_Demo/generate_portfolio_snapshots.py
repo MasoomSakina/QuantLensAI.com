@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 generate_portfolio_snapshots.py
-MarketLensAI Architecture - Module 01: Client Capital Governance Engine.
+QuantLensAI Architecture - Module 01: Client Capital Governance Engine.
 Generates synchronized daily trade-by-trade compounding equity progression
 and rolling 10 FIFO closed trade snapshots for the 2024 calendar year.
 """

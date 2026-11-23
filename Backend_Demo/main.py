@@ -2,7 +2,7 @@
 """
 main.py
 Unified FastAPI Application, Multi-Dashboard State Controller & Replay Engine.
-MarketLensAI Architecture - Production Localhost Engine.
+QuantLensAI Architecture - Production Localhost Engine.
 Provides:
   - Module 01: Client Performance Dashboard (/dashboard)
   - Module 02: Quantitative Risk Monitoring Console (/risk-monitoring)
@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="MarketLensAI Quantitative Risk & Performance Engine",
+    title="QuantLensAI Quantitative Risk & Performance Engine",
     version="2.0.0",
     lifespan=lifespan
 )
@@ -111,7 +111,7 @@ app.add_middleware(
 @app.get("/")
 def root():
     return {
-        "service": "MarketLensAI Quantitative Risk & Performance Engine",
+        "service": "QuantLensAI Quantitative Risk & Performance Engine",
         "investor_dashboard": "http://localhost:8000/dashboard",
         "risk_monitoring_console": "http://localhost:8000/risk-monitoring",
         "client_reporting": "http://localhost:8000/reporting",  # <--- ADD THIS LINE
@@ -215,7 +215,7 @@ def serve_dashboard_page():
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MarketLensAI | Client Performance Dashboard</title>
+  <title>QuantLensAI | Client Performance Dashboard</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -546,7 +546,7 @@ def serve_risk_monitoring_page():
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MarketLensAI | Quantitative Risk Monitoring</title>
+  <title>QuantLensAI | Quantitative Risk Monitoring</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -892,7 +892,7 @@ def serve_reporting_page():
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MarketLensAI | Quarterly Tier Sheets</title>
+  <title>QuantLensAI | Quarterly Tier Sheets</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -1037,7 +1037,7 @@ def serve_admin_panel():
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
-  <title>MarketLensAI | Risk & Portfolio Engine Controller</title>
+  <title>QuantLensAI | Risk & Portfolio Engine Controller</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { background-color: #0B0F19; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -1057,7 +1057,7 @@ def serve_admin_panel():
     <div class="flex items-center justify-between border-b border-gray-800 pb-5">
       <div>
         <h1 class="text-xl font-bold tracking-tight text-white">Unified Engine Playback Console</h1>
-        <p class="text-xs text-gray-400 mt-0.5">Dual-Portal Central Replay Controller &bull; MarketLensAI Architecture</p>
+        <p class="text-xs text-gray-400 mt-0.5">Dual-Portal Central Replay Controller &bull; QuantLensAI Architecture</p>
       </div>
       <div id="engineStatusBadge" class="flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
         <span class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
