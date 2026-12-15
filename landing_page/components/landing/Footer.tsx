@@ -16,7 +16,7 @@ export default function Footer() {
                   src="/ql-logo.jpeg"
                   alt="QuantLensAI Logo"
                   fill
-                  className="object-cover scale-[1.15]"
+                  className="object-cover"
                 />
               </div>
               <div>

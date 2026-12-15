@@ -26,12 +26,12 @@ export default function Navbar() {
       <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
         {/* Brand Logo & Title */}
         <Link href="/" className="flex items-center gap-3 group">
-          <div className="relative h-10 w-10 overflow-hidden rounded-xl border border-brand-border bg-[#0b1322] shadow-sm transition-transform group-hover:scale-105">
+          <div className="relative h-10 w-10 overflow-hidden rounded-full border border-brand-border bg-[#0b1322] shadow-sm transition-transform group-hover:scale-105">
             <Image
               src="/ql-logo.jpeg"
               alt="QuantLensAI Logo"
               fill
-              className="object-cover scale-[1.15]"
+              className="object-cover"
               priority
             />
           </div>
