@@ -219,7 +219,7 @@ export default function ConsoleShell({
 
             {/* Logo Emblem & Brand Title */}
             <div className="flex items-center gap-3">
-              <div className="relative h-9 w-9 overflow-hidden rounded-full bg-transparent shrink-0">
+              <div className="relative h-10 w-10 overflow-hidden rounded-full bg-transparent shadow-sm shrink-0">
                 <Image
                   src={brandLogoSrc}
                   alt={`${brandTitle} Logo`}
