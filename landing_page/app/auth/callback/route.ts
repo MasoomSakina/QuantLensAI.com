@@ -1,4 +1,4 @@
-﻿import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 
@@ -22,6 +22,7 @@ function getPublicOrigin(request: Request): string {
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
+  const nextParam = requestUrl.searchParams.get('next');
   const oauthError =
     requestUrl.searchParams.get('error_description') ||
     requestUrl.searchParams.get('error');
@@ -44,6 +45,10 @@ export async function GET(request: Request) {
     '';
 
   const cookieStore = await cookies();
+  const isPasswordReset =
+    nextParam === '/reset-password' ||
+    cookieStore.get('ql_pw_reset')?.value === '1';
+
   const supabase = createServerClient(supabaseUrl, supabaseKey, {
     cookies: {
       getAll() {
@@ -67,6 +72,12 @@ export async function GET(request: Request) {
     return NextResponse.redirect(
       `${origin}/login?error_description=${encodeURIComponent(error.message)}`
     );
+  }
+
+  if (isPasswordReset) {
+    const response = NextResponse.redirect(`${origin}/reset-password`);
+    response.cookies.set('ql_pw_reset', '', { path: '/', maxAge: 0 });
+    return response;
   }
 
   if (data?.user?.email) {

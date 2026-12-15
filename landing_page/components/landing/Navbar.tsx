@@ -28,10 +28,10 @@ export default function Navbar() {
         <Link href="/" className="flex items-center gap-3 group">
           <div className="relative h-10 w-10 overflow-hidden rounded-xl border border-brand-border bg-[#0b1322] shadow-sm transition-transform group-hover:scale-105">
             <Image
-              src="/ql-logo.png"
+              src="/ql-logo.jpeg"
               alt="QuantLensAI Logo"
               fill
-              className="object-cover scale-[1.65]"
+              className="object-cover scale-[1.15]"
               priority
             />
           </div>

@@ -39,7 +39,7 @@ export default function ConsoleShell({
   brandTitle,
   brandAccent = '',
   brandSubtitle,
-  brandLogoSrc = '/ql-logo.png',
+  brandLogoSrc = '/ql-logo.jpeg',
   userEmail,
   headerBgClass = 'bg-[#080E1A]',
   accentBorderClass = 'border-[#10D692]',
@@ -226,7 +226,7 @@ export default function ConsoleShell({
                   fill
                   sizes="200px"
                   unoptimized
-                  className="object-cover scale-[1.65]"
+                  className="object-cover scale-[1.15]"
                   priority
                 />
               </div>
