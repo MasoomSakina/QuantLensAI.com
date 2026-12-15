@@ -177,6 +177,7 @@ export default function UnifiedClientPortal() {
   const [activeTab, setActiveTab] = useState<'performance' | 'risk' | 'reporting'>('performance');
   const [userId, setUserId] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');
+  const [userRole, setUserRole] = useState<'client' | 'admin'>('client');
   const [portfolioData, setPortfolioData] = useState<PortfolioData | null>(null);
   const [riskData, setRiskData] = useState<RiskData | null>(null);
 
