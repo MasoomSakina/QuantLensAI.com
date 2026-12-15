@@ -54,6 +54,7 @@ export default function ConsoleShell({
   const supabase = createClient();
 
   const handleSignOut = async () => {
+    sessionStorage.removeItem('ql_tab_active');
     if (onSignOut) {
       onSignOut();
       return;

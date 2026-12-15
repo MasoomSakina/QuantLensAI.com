@@ -25,6 +25,7 @@ export default function AdminEnginePage() {
 
   // 1. Polling the FastAPI Backend State
   const fetchState = async () => {
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && backendUrl.startsWith('http://')) return;
     try {
       const res = await fetch(`${backendUrl}/api/admin/state`);
       if (res.ok) {
@@ -38,7 +39,7 @@ export default function AdminEnginePage() {
 
   useEffect(() => {
     fetchState();
-    const interval = setInterval(fetchState, 300);
+    const interval = setInterval(fetchState, 1500);
     return () => clearInterval(interval);
   }, [backendUrl]);
 

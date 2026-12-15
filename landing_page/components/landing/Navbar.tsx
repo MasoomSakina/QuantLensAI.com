@@ -10,12 +10,22 @@ export default function Navbar() {
 
   useEffect(() => {
     const supabase = createClient();
-    supabase.auth.getSession().then(({ data }) => {
-      setHasSession(Boolean(data.session));
+    const isTabActive = sessionStorage.getItem('ql_tab_active') === '1';
+
+    supabase.auth.getSession().then(async ({ data }) => {
+      if (data.session && isTabActive) {
+        setHasSession(true);
+      } else if (data.session && !isTabActive) {
+        await supabase.auth.signOut();
+        setHasSession(false);
+      } else {
+        setHasSession(false);
+      }
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setHasSession(Boolean(session));
+      const tabStillActive = sessionStorage.getItem('ql_tab_active') === '1';
+      setHasSession(Boolean(session && tabStillActive));
     });
 
     return () => subscription.unsubscribe();
@@ -52,7 +62,7 @@ export default function Navbar() {
           <a href="#approach" className="transition-colors hover:text-brand-emerald">Our Approach</a>
         </nav>
 
-        {/* Client Portal Button (Routes straight to /dashboard when already authenticated) */}
+        {/* Client Portal Button */}
         <div className="flex items-center gap-4">
           <Link
             href={hasSession ? '/dashboard' : '/login'}

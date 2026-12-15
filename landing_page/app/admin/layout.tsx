@@ -64,10 +64,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     let isMounted = true;
 
     async function checkAdminAccess() {
+      const isTabActive = sessionStorage.getItem('ql_tab_active') === '1';
       const { data: { session } } = await supabase.auth.getSession();
 
-      if (!session) {
-        router.push('/login');
+      if (!session || !isTabActive) {
+        if (session) {
+          await supabase.auth.signOut();
+        }
+        router.replace('/login');
         return;
       }
 

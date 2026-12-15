@@ -198,9 +198,19 @@ export default function UnifiedClientPortal() {
     let isMounted = true;
 
     async function verifySession() {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('auth') === 'callback') {
+        sessionStorage.setItem('ql_tab_active', '1');
+        window.history.replaceState({}, '', '/dashboard');
+      }
+
+      const isTabActive = sessionStorage.getItem('ql_tab_active') === '1';
       const { data: authData } = await supabase.auth.getSession();
-      if (!authData.session) {
-        router.push('/login');
+      if (!authData.session || !isTabActive) {
+        if (authData.session) {
+          await supabase.auth.signOut();
+        }
+        router.replace('/login');
         return;
       }
 
@@ -312,6 +322,7 @@ export default function UnifiedClientPortal() {
     const backendUrl = process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000';
 
     async function pollTelemetry() {
+      if (typeof window !== 'undefined' && window.location.protocol === 'https:' && backendUrl.startsWith('http://')) return;
       try {
         const [portRes, riskRes] = await Promise.all([
           fetch(`${backendUrl}/api/portfolio/current`, { cache: 'no-store' }),
@@ -333,11 +344,12 @@ export default function UnifiedClientPortal() {
     }
 
     pollTelemetry();
-    const poller = setInterval(pollTelemetry, 300);
+    const poller = setInterval(pollTelemetry, 1500);
     return () => clearInterval(poller);
   }, []);
 
   const handleSignOut = async () => {
+    sessionStorage.removeItem('ql_tab_active');
     await supabase.auth.signOut();
     router.push('/login');
   };

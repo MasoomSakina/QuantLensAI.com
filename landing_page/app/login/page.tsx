@@ -28,9 +28,12 @@ export default function LoginPage() {
     if (urlError) {
       setErrorMsg(urlError);
     } else {
-      supabase.auth.getSession().then(({ data }) => {
-        if (data.session) {
+      const isTabActive = sessionStorage.getItem('ql_tab_active') === '1';
+      supabase.auth.getSession().then(async ({ data }) => {
+        if (data.session && isTabActive) {
           router.replace('/dashboard');
+        } else if (data.session && !isTabActive) {
+          await supabase.auth.signOut();
         }
       });
     }
@@ -55,6 +58,7 @@ export default function LoginPage() {
     setErrorMsg('');
     setInfoMsg('');
     try {
+      sessionStorage.setItem('ql_tab_active', '1');
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -100,6 +104,7 @@ export default function LoginPage() {
         await triggerWelcomeEmail(email, fullName);
 
         if (data.session) {
+          sessionStorage.setItem('ql_tab_active', '1');
           router.push('/dashboard');
         } else {
           setInfoMsg('Registration successful! Please check your inbox for verification.');
@@ -110,6 +115,7 @@ export default function LoginPage() {
           password,
         });
         if (error) throw error;
+        sessionStorage.setItem('ql_tab_active', '1');
         router.push('/dashboard');
       }
     } catch (err: unknown) {

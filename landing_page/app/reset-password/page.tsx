@@ -51,6 +51,7 @@ export default function ResetPasswordPage() {
 
       setInfoMsg('Password updated successfully! Redirecting to your portal...');
       setTimeout(() => {
+        sessionStorage.setItem('ql_tab_active', '1');
         router.replace('/dashboard');
       }, 1400);
     } catch (err: unknown) {
