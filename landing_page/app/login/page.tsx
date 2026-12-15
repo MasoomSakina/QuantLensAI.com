@@ -126,7 +126,7 @@ export default function LoginPage() {
         {/* Brand Header */}
         <div className="text-center mb-8">
           <Link href="/" className="inline-flex items-center gap-2.5 mb-3">
-            <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full border border-[#1E3A4C] bg-[#060B13] shadow-sm">
+            <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-[#060B13] shadow-sm">
               <img src="/ql-logo.jpeg" alt="QuantLensAI Logo" className="h-full w-full object-cover" />
             </div>
             <span className="text-2xl font-black tracking-tight text-[#FFFFFF]">
