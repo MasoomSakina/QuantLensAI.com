@@ -123,7 +123,7 @@ export default function AdminManagementPage() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <div className="text-xs text-slate-500">Admin Console / User Management</div>
-          <h1 className="mt-1 text-3xl font-normal text-rose-700 tracking-tight">
+          <h1 className="mt-1 text-3xl font-normal text-[#0F766E] font-semibold tracking-tight">
             System Entities &amp; Capital Allocation
           </h1>
           <p className="mt-1 text-sm text-slate-500">

@@ -194,16 +194,43 @@ export default function UnifiedClientPortal() {
 
   // 1. Session Verification Gate
   useEffect(() => {
+    let isMounted = true;
+
     async function verifySession() {
       const { data: authData } = await supabase.auth.getSession();
       if (!authData.session) {
         router.push('/login');
-      } else {
+        return;
+      }
+
+      if (isMounted) {
         setUserId(authData.session.user.id);
         setUserEmail(authData.session.user.email || 'Authenticated User');
       }
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('id', authData.session.user.id)
+        .single();
+
+      if (isMounted && profile?.role === 'admin') {
+        setUserRole('admin');
+      }
     }
+
     verifySession();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session) {
+        router.push('/login');
+      }
+    });
+
+    return () => {
+      isMounted = false;
+      subscription.unsubscribe();
+    };
   }, [router, supabase]);
 
   // 2. Fetch Assigned Reports from Supabase
@@ -554,10 +581,13 @@ export default function UnifiedClientPortal() {
       brandTitle="QuantLens"
       brandAccent="AI"
       brandSubtitle="Client Portal"
-      brandBadgeText="M"
       userEmail={userEmail}
-      headerBgClass="bg-[#0B1121]"
+      headerBgClass="bg-[#080E1A]"
       accentBorderClass="border-[#10D692]"
+      roleBadge={userRole === 'admin' ? 'Admin Mode Available' : 'Client Portal'}
+      roleBadgeTone="emerald"
+      viewSwitchHref={userRole === 'admin' ? '/admin/management' : undefined}
+      viewSwitchLabel={userRole === 'admin' ? 'Go to Admin View' : undefined}
       onSignOut={handleSignOut}
     >
       <div className="space-y-6">
@@ -565,7 +595,7 @@ export default function UnifiedClientPortal() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <div className="text-xs text-slate-500">Client Portal / {activeTitle}</div>
-            <h1 className="mt-1 text-3xl font-normal text-[#0F766E] tracking-tight">
+            <h1 className="mt-1 text-3xl font-semibold text-[#0F766E] tracking-tight">
               {activeTitle}
             </h1>
           </div>
