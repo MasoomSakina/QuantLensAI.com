@@ -66,8 +66,8 @@ export default function ResetPasswordPage() {
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <Link href="/" className="inline-flex items-center gap-2.5 mb-3">
-            <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-[#060B13] shadow-sm">
-              <img src="/ql-logo.jpeg" alt="QuantLensAI Logo" className="h-full w-full object-cover" />
+            <div className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-transparent shadow-sm">
+              <img src="/ql-logo.png" alt="QuantLensAI Logo" className="h-full w-full object-cover" />
             </div>
             <span className="text-2xl font-black tracking-tight text-[#FFFFFF]">
               QuantLens<span className="text-[#10D692]">AI</span>
