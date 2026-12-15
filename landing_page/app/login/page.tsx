@@ -26,10 +26,16 @@ export default function LoginPage() {
     const urlError = params.get('error_description') || params.get('error');
     if (urlError) {
       setErrorMsg(urlError);
+    } else {
+      supabase.auth.getSession().then(({ data }) => {
+        if (data.session) {
+          router.replace('/dashboard');
+        }
+      });
     }
 
     return () => window.removeEventListener('pageshow', handlePageShow);
-  }, []);
+  }, [router, supabase]);
 
   const triggerWelcomeEmail = async (userEmail: string, name: string) => {
     try {

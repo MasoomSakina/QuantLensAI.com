@@ -256,7 +256,7 @@ export default function AdminReportingPage() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <div className="text-xs text-slate-500">Admin Console / Reporting Portal</div>
-            <h1 className="mt-1 text-3xl font-normal text-rose-700 tracking-tight">
+            <h1 className="mt-1 text-3xl font-semibold text-[#0F766E] tracking-tight">
               Document Distribution
             </h1>
             <p className="mt-1 text-sm text-slate-500">
@@ -275,7 +275,7 @@ export default function AdminReportingPage() {
             <button
               type="button"
               onClick={() => setIsUploadModalOpen(true)}
-              className="inline-flex items-center gap-2 rounded-md bg-rose-600 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-rose-700 shadow-sm"
+              className="inline-flex items-center gap-2 rounded-md bg-[#0F766E] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#115E59] shadow-sm"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path
@@ -353,7 +353,7 @@ export default function AdminReportingPage() {
                           <button
                             type="button"
                             onClick={() => handleViewPdf(report.file_path)}
-                            className="text-rose-600 hover:text-rose-800 text-xs font-bold transition"
+                            className="text-[#0F766E] hover:text-[#115E59] text-xs font-bold transition"
                           >
                             View PDF
                           </button>
@@ -407,7 +407,7 @@ export default function AdminReportingPage() {
                 <select
                   value={selectedRecipientId}
                   onChange={(e) => setSelectedRecipientId(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
                 >
                   <option value="">
                     {loading
@@ -431,7 +431,7 @@ export default function AdminReportingPage() {
                   value={reportTitle}
                   onChange={(e) => setReportTitle(e.target.value)}
                   placeholder="e.g., Q4 2026 Tier Sheet"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
                 />
               </div>
 
@@ -447,14 +447,14 @@ export default function AdminReportingPage() {
                   onDragLeave={handleDragLeave}
                   onDrop={handleDrop}
                   className={`mt-1 flex justify-center rounded-md border-2 border-dashed px-6 pt-5 pb-6 transition cursor-pointer ${
-                    isDragging ? 'border-rose-500 bg-rose-50' : 'border-slate-300 hover:border-rose-400'
+                    isDragging ? 'border-[#0F766E] bg-teal-50/70' : 'border-slate-300 hover:border-[#0F766E]'
                   }`}
                 >
                   <div className="space-y-1 text-center">
                     {selectedFile ? (
                       <div className="flex flex-col items-center">
                         <svg
-                          className="mx-auto h-12 w-12 text-rose-500"
+                          className="mx-auto h-12 w-12 text-[#0F766E]"
                           fill="none"
                           viewBox="0 0 24 24"
                           stroke="currentColor"
@@ -487,7 +487,7 @@ export default function AdminReportingPage() {
                           />
                         </svg>
                         <div className="flex text-sm text-slate-600 justify-center">
-                          <span className="font-medium text-rose-600 hover:text-rose-500">Upload a file</span>
+                          <span className="font-medium text-rose-600 hover:text-[#0F766E]">Upload a file</span>
                           <p className="pl-1">or drag and drop</p>
                         </div>
                         <p className="text-xs text-slate-500">PDF up to 10MB</p>
@@ -520,7 +520,7 @@ export default function AdminReportingPage() {
                   disabled={!selectedFile || !selectedRecipientId || !reportTitle.trim() || uploading}
                   className={`rounded-md px-5 py-2 text-sm font-bold shadow-sm transition ${
                     selectedFile && selectedRecipientId && reportTitle.trim() && !uploading
-                      ? 'bg-rose-600 text-white hover:bg-rose-700'
+                      ? 'bg-[#0F766E] text-white hover:bg-[#115E59]'
                       : 'bg-slate-200 text-slate-400 cursor-not-allowed'
                   }`}
                 >

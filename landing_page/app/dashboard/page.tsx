@@ -585,10 +585,8 @@ export default function UnifiedClientPortal() {
       userEmail={userEmail}
       headerBgClass="bg-[#080E1A]"
       accentBorderClass="border-[#10D692]"
-      roleBadge={userRole === 'admin' ? 'Admin Mode Available' : 'Client Portal'}
-      roleBadgeTone="emerald"
       viewSwitchHref={userRole === 'admin' ? '/admin/management' : undefined}
-      viewSwitchLabel={userRole === 'admin' ? 'Go to Admin View' : undefined}
+      viewSwitchLabel={userRole === 'admin' ? 'Admin View' : undefined}
       onSignOut={handleSignOut}
     >
       <div className="space-y-6">

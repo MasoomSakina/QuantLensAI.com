@@ -100,7 +100,7 @@ export default function AdminEnginePage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <div className="text-xs text-slate-500">Admin Console / Engine Controller</div>
-          <h1 className="mt-1 text-3xl font-normal text-rose-700 tracking-tight">
+          <h1 className="mt-1 text-3xl font-semibold text-[#0F766E] tracking-tight">
             Playback Engine Controller
           </h1>
           <p className="mt-1 text-sm text-slate-500">
@@ -111,12 +111,12 @@ export default function AdminEnginePage() {
           className={`flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold border self-start sm:self-auto ${
             engineState.is_playing
               ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-              : 'bg-rose-50 text-rose-700 border-rose-200'
+              : 'bg-slate-100 text-slate-700 border-slate-300'
           }`}
         >
           <span
             className={`w-2 h-2 rounded-full ${
-              engineState.is_playing ? 'bg-emerald-500 animate-ping' : 'bg-rose-500 animate-pulse'
+              engineState.is_playing ? 'bg-emerald-500 animate-ping' : 'bg-amber-500 animate-pulse'
             }`}
           />
           {engineState.is_playing ? 'ENGINE RUNNING' : 'ENGINE STOPPED'}

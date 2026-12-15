@@ -121,10 +121,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       userEmail={adminEmail}
       headerBgClass="bg-[#060B13]"
       accentBorderClass="border-cyan-400"
-      roleBadge="Admin Console"
-      roleBadgeTone="cyan"
       viewSwitchHref="/dashboard"
-      viewSwitchLabel="Switch to Client View"
+      viewSwitchLabel="Client View"
     >
       {children}
     </ConsoleShell>

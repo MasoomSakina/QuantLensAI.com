@@ -142,14 +142,14 @@ export default function AdminManagementPage() {
       </div>
 
       {errorMsg && (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+        <div className="rounded-lg border border-slate-300 bg-rose-50 px-4 py-3 text-xs text-slate-800">
           {errorMsg}
         </div>
       )}
 
       {/* Contextual Action Bar when a Client Row is Clicked */}
       {selectedUser && selectedUser.role !== 'admin' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50/70 px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-300 bg-slate-100 px-5 py-3 text-xs">
           <div className="text-slate-700">
             Selected client:{' '}
             <span className="font-bold text-slate-900">{getDisplayName(selectedUser)}</span>{' '}
@@ -158,12 +158,12 @@ export default function AdminManagementPage() {
           <div className="flex items-center gap-3">
             {confirmDeleteId === selectedUser.id ? (
               <>
-                <span className="font-semibold text-rose-700">Remove this user from dashboard?</span>
+                <span className="font-semibold text-slate-800">Remove this user from dashboard?</span>
                 <button
                   type="button"
                   disabled={deletingId === selectedUser.id}
                   onClick={(e) => handleDeleteUser(e, selectedUser.id)}
-                  className="rounded-md bg-rose-600 px-3 py-1.5 font-bold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                  className="rounded-md bg-[#0F766E] px-3 py-1.5 font-bold text-white transition hover:bg-[#115E59] disabled:opacity-50"
                 >
                   {deletingId === selectedUser.id ? 'Removing...' : 'Confirm Delete'}
                 </button>
@@ -187,7 +187,7 @@ export default function AdminManagementPage() {
                     setEditingId(null);
                     setConfirmDeleteId(selectedUser.id);
                   }}
-                  className="rounded-md bg-rose-600 px-3 py-1.5 font-bold text-white shadow-sm transition hover:bg-rose-700"
+                  className="rounded-md bg-[#0F766E] px-3 py-1.5 font-bold text-white shadow-sm transition hover:bg-[#115E59]"
                 >
                   Delete User
                 </button>
@@ -248,7 +248,7 @@ export default function AdminManagementPage() {
                         isClient ? 'cursor-pointer' : ''
                       } ${
                         isSelected
-                          ? 'bg-rose-50/50'
+                          ? 'bg-teal-50/50'
                           : 'hover:bg-slate-50/70'
                       }`}
                     >
@@ -266,7 +266,7 @@ export default function AdminManagementPage() {
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
                             user.role === 'admin'
-                              ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                              ? 'bg-rose-50 text-[#0F766E] border border-slate-300'
                               : 'bg-emerald-50 text-emerald-600 border border-emerald-200'
                           }`}
                         >
@@ -286,7 +286,7 @@ export default function AdminManagementPage() {
                             <span className="text-slate-500">$</span>
                             <input
                               type="number"
-                              className="w-28 rounded border border-rose-300 px-2 py-1 text-right text-sm focus:outline-none focus:ring-1 focus:ring-rose-500"
+                              className="w-28 rounded border border-teal-400 px-2 py-1 text-right text-sm focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
                               value={editCapitalValue}
                               onChange={(e) => setEditCapitalValue(e.target.value)}
                               onKeyDown={(e) => {
@@ -335,7 +335,7 @@ export default function AdminManagementPage() {
                                   type="button"
                                   disabled={deletingId === user.id}
                                   onClick={(e) => handleDeleteUser(e, user.id)}
-                                  className="text-rose-600 hover:text-rose-800 text-[11px] font-bold uppercase tracking-wider transition disabled:opacity-50"
+                                  className="text-[#0F766E] hover:text-[#115E59] text-[11px] font-bold uppercase tracking-wider transition disabled:opacity-50"
                                 >
                                   {deletingId === user.id ? 'Removing...' : 'Confirm'}
                                 </button>
@@ -353,7 +353,7 @@ export default function AdminManagementPage() {
                                 <button
                                   type="button"
                                   onClick={(e) => startEditing(e, user)}
-                                  className="text-rose-600 hover:text-rose-800 text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="text-[#0F766E] hover:text-[#115E59] text-[11px] font-bold uppercase tracking-wider transition"
                                 >
                                   Edit Capital
                                 </button>
@@ -364,7 +364,7 @@ export default function AdminManagementPage() {
                                     setEditingId(null);
                                     setConfirmDeleteId(user.id);
                                   }}
-                                  className="text-slate-500 hover:text-rose-600 text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="text-slate-500 hover:text-[#0F766E] text-[11px] font-bold uppercase tracking-wider transition"
                                 >
                                   Delete
                                 </button>

@@ -27,8 +27,6 @@ interface ConsoleShellProps {
   userEmail?: string;
   headerBgClass?: string;
   accentBorderClass?: string;
-  roleBadge?: string;
-  roleBadgeTone?: 'emerald' | 'cyan';
   viewSwitchHref?: string;
   viewSwitchLabel?: string;
   onSignOut?: () => void;
@@ -45,8 +43,6 @@ export default function ConsoleShell({
   userEmail,
   headerBgClass = 'bg-[#080E1A]',
   accentBorderClass = 'border-[#10D692]',
-  roleBadge,
-  roleBadgeTone = 'emerald',
   viewSwitchHref,
   viewSwitchLabel,
   onSignOut,
@@ -65,11 +61,6 @@ export default function ConsoleShell({
     await supabase.auth.signOut();
     router.push('/login');
   };
-
-  const badgeClasses =
-    roleBadgeTone === 'cyan'
-      ? 'border-cyan-400/35 bg-cyan-500/15 text-cyan-300'
-      : 'border-[#10D692]/35 bg-[#10D692]/15 text-[#10D692]';
 
   const renderItem = (item: SidebarItem) => {
     const isActive =
@@ -203,7 +194,7 @@ export default function ConsoleShell({
       {/* MAIN WORKSPACE: TOP BAR + PAGE CONTENT    */}
       {/* ========================================= */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Header Bar */}
+        {/* Clean Top Header Bar */}
         <header
           className={`sticky top-0 z-30 h-16 ${headerBgClass} text-white flex items-center justify-between px-4 sm:px-6 border-b border-[#1E3A4C]/70 shadow-md shrink-0`}
         >
@@ -243,32 +234,13 @@ export default function ConsoleShell({
                 {brandTitle}
                 <span className="text-[#10D692]">{brandAccent}</span>
               </span>
-              {roleBadge && (
-                <span
-                  className={`hidden md:inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-widest ${badgeClasses}`}
-                >
-                  {roleBadge}
-                </span>
-              )}
             </div>
           </div>
 
-          {/* Right Controls: View Switcher + User Email + Sign Out */}
+          {/* Right Controls: User Email + Sign Out */}
           <div className="flex items-center gap-3 text-xs font-semibold">
-            {viewSwitchHref && viewSwitchLabel && (
-              <Link
-                href={viewSwitchHref}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#10D692]/45 bg-[#10D692]/15 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#10D692] hover:bg-[#10D692] hover:text-[#060B13] transition shadow-xs"
-              >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                </svg>
-                <span>{viewSwitchLabel}</span>
-              </Link>
-            )}
-
             {userEmail && (
-              <span className="hidden lg:inline-block rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 font-mono text-[11px]">
+              <span className="hidden sm:inline-block rounded-md border border-white/10 bg-white/5 px-2.5 py-1 text-slate-300 font-mono text-[11px]">
                 {userEmail}
               </span>
             )}
@@ -276,7 +248,7 @@ export default function ConsoleShell({
             <button
               type="button"
               onClick={handleSignOut}
-              className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] uppercase tracking-wider text-slate-200 hover:bg-rose-500/20 hover:border-rose-400/40 hover:text-rose-200 transition"
+              className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] uppercase tracking-wider text-slate-200 hover:bg-white/15 hover:border-white/30 hover:text-white transition"
             >
               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
