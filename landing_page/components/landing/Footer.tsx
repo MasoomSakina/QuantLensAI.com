@@ -11,7 +11,7 @@ export default function Footer() {
           {/* Left Column: Brand & Description */}
           <div className="md:col-span-2">
             <div className="flex items-center gap-3">
-              <div className="relative h-10 w-10 overflow-hidden rounded-md">
+              <div className="relative h-10 w-10 overflow-hidden rounded-full">
                 <Image
                   src="/ql-logo.png"
                   alt="QuantLensAI Logo"
