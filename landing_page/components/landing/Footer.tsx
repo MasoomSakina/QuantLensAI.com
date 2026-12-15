@@ -13,7 +13,7 @@ export default function Footer() {
             <div className="flex items-center gap-3">
               <div className="relative h-10 w-10 overflow-hidden rounded-full">
                 <Image
-                  src="/ql-logo.png"
+                  src="/ql-circle-logo.png"
                   alt="QuantLensAI Logo"
                   fill
                   className="object-cover"

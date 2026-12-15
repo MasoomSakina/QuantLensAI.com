@@ -39,7 +39,7 @@ export default function ConsoleShell({
   brandTitle,
   brandAccent = '',
   brandSubtitle,
-  brandLogoSrc = '/ql-logo.png',
+  brandLogoSrc = '/ql-circle-logo.png',
   userEmail,
   headerBgClass = 'bg-[#080E1A]',
   accentBorderClass = 'border-[#10D692]',
