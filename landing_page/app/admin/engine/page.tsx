@@ -21,7 +21,7 @@ export default function AdminEnginePage() {
   const [customStartingBalance, setCustomStartingBalance] = useState(100000);
   const [tempBalanceInput, setTempBalanceInput] = useState('100000');
 
-  const backendUrl = process.env.NEXT_PUBLIC_BACKEND_API_URL || (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname) ? 'http://localhost:8000' : 'https://api.quantlensai.com');
+  const backendUrl = (typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)) ? 'https://api.quantlensai.com' : (process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000');
 
   // 1. Polling the FastAPI Backend State
   const fetchState = async () => {
