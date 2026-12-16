@@ -319,7 +319,7 @@ export default function UnifiedClientPortal() {
 
   // 3. Dual Telemetry Polling (FastAPI localhost:8000)
   useEffect(() => {
-    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000';
+    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_API_URL || (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname) ? 'http://localhost:8000' : 'https://api.quantlensai.com');
 
     async function pollTelemetry() {
       if (typeof window !== 'undefined' && window.location.protocol === 'https:' && backendUrl.startsWith('http://')) return;
