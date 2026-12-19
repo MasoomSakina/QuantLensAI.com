@@ -1,28 +1,17 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
-interface TradeRecord {
+export interface LedgerTrade {
   trade_num: number;
   symbol: string;
   timestamp: string;
-  date: string;
+  date?: string;
   realized_pnl: number;
   pnl_display: string;
   is_positive: boolean;
-  balance: number;
-  roi_pct: number;
-}
-
-interface TradesMeta {
-  available_start_date: string | null;
-  available_end_date: string | null;
-  total_available_trades: number;
-  years: string[];
-  symbols: string[];
-  applied_start_date: string | null;
-  applied_end_date: string | null;
-  applied_symbol: string;
+  balance?: number;
+  roi_pct?: number;
 }
 
 interface TradesSummary {
@@ -39,7 +28,13 @@ interface TradesSummary {
   roi_pct_on_principal: number;
 }
 
-const PAGE_SIZE = 20;
+interface TradeHistoryFilterProps {
+  replayDate: string | null;
+  totalReplayTrades: number;
+  rollingTrades: LedgerTrade[];
+}
+
+const MAX_TABLE_ROWS = 10;
 
 function getBackendUrl(): string {
   if (
@@ -57,101 +52,245 @@ function shiftDays(isoDate: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-export default function TradeHistoryFilter() {
-  const [meta, setMeta] = useState<TradesMeta | null>(null);
+function extractDatePart(ts: string): string {
+  if (!ts) return '';
+  return ts.includes(' ') ? ts.split(' ')[0] : ts.slice(0, 10);
+}
+
+function extractTimeHHMM(ts: string): string {
+  if (!ts) return '';
+  const timePart = ts.includes(' ') ? ts.split(' ')[1] : ts.includes('T') ? ts.split('T')[1] : '';
+  return timePart ? timePart.slice(0, 5) : '';
+}
+
+function formatInstrumentLabel(symbol: string): string {
+  if (symbol === 'US100') return 'US100 (Nasdaq)';
+  return symbol;
+}
+
+export default function TradeHistoryFilter({
+  replayDate,
+  totalReplayTrades,
+  rollingTrades,
+}: TradeHistoryFilterProps) {
+  const [archiveStartDate, setArchiveStartDate] = useState<string>('');
+  const [availableYears, setAvailableYears] = useState<string[]>([]);
+
+  const [activePreset, setActivePreset] = useState<string>('LIVE');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
+  const [appliedStart, setAppliedStart] = useState<string>('');
+  const [appliedEnd, setAppliedEnd] = useState<string>('');
+
+  const [filteredTrades, setFilteredTrades] = useState<LedgerTrade[]>([]);
   const [summary, setSummary] = useState<TradesSummary | null>(null);
-  const [trades, setTrades] = useState<TradeRecord[]>([]);
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [symbol, setSymbol] = useState('ALL');
-  const [activePreset, setActivePreset] = useState('ALL');
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [downloading, setDownloading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchTrades = useCallback(async (sDate: string, eDate: string, sym: string) => {
-    if (sDate && eDate && sDate > eDate) {
-      setError('Start date must be on or before end date.');
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    try {
-      const params = new URLSearchParams({ order: 'desc' });
-      if (sDate) params.set('start_date', sDate);
-      if (eDate) params.set('end_date', eDate);
-      if (sym && sym !== 'ALL') params.set('symbol', sym);
+  const lastReplayCountRef = useRef<number>(totalReplayTrades);
 
-      const res = await fetch(`${getBackendUrl()}/api/portfolio/trades?${params.toString()}`);
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        throw new Error(errBody?.detail || `Failed to load trade history (${res.status})`);
+  // Fetch dataset start_date and available years once on mount (metadata only, no trades)
+  useEffect(() => {
+    let active = true;
+    const loadMeta = async () => {
+      try {
+        const res = await fetch(`${getBackendUrl()}/api/admin/state`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active) return;
+        if (data.start_date) setArchiveStartDate(data.start_date);
+        if (Array.isArray(data.years)) setAvailableYears(data.years);
+      } catch {
+        // Ignore transient offline error; live polling shows replay state once reachable
       }
-      const json = await res.json();
-      setMeta(json.meta);
-      setSummary(json.summary);
-      setTrades(json.trades || []);
-      setPage(1);
-
-      if (!sDate && json.meta?.available_start_date) setStartDate(json.meta.available_start_date);
-      if (!eDate && json.meta?.available_end_date) setEndDate(json.meta.available_end_date);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach trading backend.');
-    } finally {
-      setLoading(false);
-    }
+    };
+    loadMeta();
+    return () => {
+      active = false;
+    };
   }, []);
 
+  // Keep date inputs defaulted to the current replay window on first load
   useEffect(() => {
-    fetchTrades('', '', 'ALL');
-  }, [fetchTrades]);
+    if (activePreset === 'LIVE' && replayDate) {
+      setStartDate(archiveStartDate || replayDate);
+      setEndDate(replayDate);
+    }
+  }, [activePreset, replayDate, archiveStartDate]);
+
+  const fetchPeriodTrades = useCallback(
+    async (reqStart: string, reqEnd: string) => {
+      if (!replayDate) return;
+
+      const minBound = archiveStartDate || '';
+      const effectiveStart = minBound && reqStart && reqStart < minBound ? minBound : reqStart;
+      const effectiveEnd = !reqEnd || reqEnd > replayDate ? replayDate : reqEnd;
+
+      // No trades can exist after the active replay clock
+      if (effectiveStart && effectiveStart > replayDate) {
+        setError(null);
+        setFilteredTrades([]);
+        setSummary({
+          trade_count: 0,
+          net_pnl: 0,
+          net_pnl_display: '$0.00',
+          wins: 0,
+          losses: 0,
+          win_rate_pct: 0,
+          best_trade: 0,
+          best_trade_display: '$0.00',
+          worst_trade: 0,
+          worst_trade_display: '$0.00',
+          roi_pct_on_principal: 0,
+        });
+        setAppliedStart(effectiveStart);
+        setAppliedEnd(replayDate);
+        return;
+      }
+
+      if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+        setError('From date must be on or before To date.');
+        return;
+      }
+
+      setLoading(true);
+      setError(null);
+      try {
+        const params = new URLSearchParams({ order: 'desc' });
+        if (effectiveStart) params.set('start_date', effectiveStart);
+        if (effectiveEnd) params.set('end_date', effectiveEnd);
+
+        const res = await fetch(`${getBackendUrl()}/api/portfolio/trades?${params.toString()}`);
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => null);
+          throw new Error(errBody?.detail || `Failed to load period trades (${res.status})`);
+        }
+        const json = await res.json();
+        setFilteredTrades(json.trades || []);
+        setSummary(json.summary || null);
+        setAppliedStart(effectiveStart);
+        setAppliedEnd(effectiveEnd);
+        if (effectiveEnd !== reqEnd && reqEnd > replayDate) {
+          setEndDate(effectiveEnd);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to reach trading backend.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [replayDate, archiveStartDate]
+  );
+
+  // If the user is in Filtered mode and replay advances/rewinds inside or before the window, refresh cleanly
+  useEffect(() => {
+    const countChanged = totalReplayTrades !== lastReplayCountRef.current;
+    lastReplayCountRef.current = totalReplayTrades;
+
+    if (activePreset === 'LIVE' || !replayDate) return;
+
+    const rewoundPastEnd = Boolean(appliedEnd && replayDate < appliedEnd);
+    const windowIncludesLiveEdge = Boolean(!appliedEnd || appliedEnd >= replayDate);
+    if (rewoundPastEnd || (countChanged && windowIncludesLiveEdge)) {
+      const targetEnd =
+        activePreset === 'LAST_30'
+          ? replayDate
+          : endDate && endDate <= replayDate
+            ? endDate
+            : replayDate;
+      const targetStart =
+        activePreset === 'LAST_30'
+          ? (() => {
+              const shifted = shiftDays(replayDate, -30);
+              return archiveStartDate && shifted < archiveStartDate ? archiveStartDate : shifted;
+            })()
+          : startDate;
+      if (activePreset === 'LAST_30') {
+        setStartDate(targetStart);
+        setEndDate(targetEnd);
+      }
+      fetchPeriodTrades(targetStart, targetEnd);
+    }
+  }, [
+    replayDate,
+    totalReplayTrades,
+    activePreset,
+    appliedEnd,
+    startDate,
+    endDate,
+    archiveStartDate,
+    fetchPeriodTrades,
+  ]);
+
+  const handleReturnToLive = () => {
+    setActivePreset('LIVE');
+    setError(null);
+    setFilteredTrades([]);
+    setSummary(null);
+    setAppliedStart('');
+    setAppliedEnd('');
+    if (replayDate) {
+      setStartDate(archiveStartDate || replayDate);
+      setEndDate(replayDate);
+    }
+  };
 
   const applyPreset = (preset: string) => {
-    if (!meta?.available_start_date || !meta?.available_end_date) return;
-    let s = meta.available_start_date;
-    let e = meta.available_end_date;
+    if (!replayDate) return;
+    if (preset === 'LIVE') {
+      handleReturnToLive();
+      return;
+    }
+
+    let s = archiveStartDate || replayDate;
+    let e = replayDate;
 
     if (preset === 'LAST_30') {
-      const shifted = shiftDays(meta.available_end_date, -30);
-      s = shifted < meta.available_start_date ? meta.available_start_date : shifted;
-      e = meta.available_end_date;
+      const shifted = shiftDays(replayDate, -30);
+      s = archiveStartDate && shifted < archiveStartDate ? archiveStartDate : shifted;
+      e = replayDate;
     } else if (/^\d{4}$/.test(preset)) {
       const yStart = `${preset}-01-01`;
       const yEnd = `${preset}-12-31`;
-      s = yStart < meta.available_start_date ? meta.available_start_date : yStart;
-      e = yEnd > meta.available_end_date ? meta.available_end_date : yEnd;
+      s = archiveStartDate && yStart < archiveStartDate ? archiveStartDate : yStart;
+      e = yEnd > replayDate ? replayDate : yEnd;
     }
 
     setActivePreset(preset);
     setStartDate(s);
     setEndDate(e);
-    fetchTrades(s, e, symbol);
+    fetchPeriodTrades(s, e);
   };
 
   const handleApplyCustom = () => {
+    if (!replayDate) return;
     setActivePreset('CUSTOM');
-    fetchTrades(startDate, endDate, symbol);
-  };
-
-  const handleSymbolChange = (nextSym: string) => {
-    setSymbol(nextSym);
-    fetchTrades(startDate, endDate, nextSym);
+    fetchPeriodTrades(startDate, endDate || replayDate);
   };
 
   const handleDownloadCsv = async () => {
-    if (!summary || summary.trade_count === 0) return;
-    if (startDate && endDate && startDate > endDate) {
-      setError('Start date must be on or before end date.');
+    if (!replayDate) return;
+    const isLive = activePreset === 'LIVE';
+    const exportCount = isLive ? totalReplayTrades : summary?.trade_count ?? 0;
+    if (exportCount === 0) return;
+
+    const minBound = archiveStartDate || '';
+    const reqStart = isLive ? minBound : appliedStart || startDate;
+    const reqEndRaw = isLive ? replayDate : appliedEnd || endDate || replayDate;
+    const reqEnd = reqEndRaw > replayDate ? replayDate : reqEndRaw;
+
+    if (reqStart && reqEnd && reqStart > reqEnd) {
+      setError('From date must be on or before To date.');
       return;
     }
+
     setDownloading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (startDate) params.set('start_date', startDate);
-      if (endDate) params.set('end_date', endDate);
-      if (symbol && symbol !== 'ALL') params.set('symbol', symbol);
+      if (reqStart) params.set('start_date', reqStart);
+      if (reqEnd) params.set('end_date', reqEnd);
 
       const res = await fetch(`${getBackendUrl()}/api/portfolio/trades/export?${params.toString()}`);
       if (!res.ok) throw new Error(`Export failed (${res.status})`);
@@ -160,8 +299,7 @@ export default function TradeHistoryFilter() {
       const disposition = res.headers.get('Content-Disposition') || '';
       const match = disposition.match(/filename="([^"]+)"/);
       const filename =
-        match?.[1] ||
-        `quantlensai_trades_${startDate || 'all'}_to_${endDate || 'latest'}.csv`;
+        match?.[1] || `quantlensai_trades_${reqStart || 'start'}_to_${reqEnd}.csv`;
 
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -178,29 +316,41 @@ export default function TradeHistoryFilter() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(trades.length / PAGE_SIZE));
-  const pageRows = trades.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  // Only show year chips up through the active replay year (no future years leaked)
+  const replayYear = replayDate ? replayDate.slice(0, 4) : '';
+  const visibleYears = replayYear
+    ? availableYears.filter((yr) => yr <= replayYear)
+    : [];
+
+  const isLiveMode = activePreset === 'LIVE';
+  const displayedRows = isLiveMode
+    ? rollingTrades.slice(0, MAX_TABLE_ROWS)
+    : filteredTrades.slice(0, MAX_TABLE_ROWS);
+  const totalMatchingCount = isLiveMode ? totalReplayTrades : summary?.trade_count ?? 0;
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      {/* Header */}
-      <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
+      {/* Header + CSV Export Button */}
+      <div className="px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between border-b border-slate-200 gap-3">
         <div>
           <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-            Historical Trade Ledger &amp; CSV Export
+            Closed Trades Execution Ledger
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            {meta?.available_start_date && meta?.available_end_date
-              ? `Archive available: ${meta.available_start_date} to ${meta.available_end_date} (${meta.total_available_trades} closed trades)`
-              : 'Filter executed trades by date window and export a client-safe CSV report.'}
+            {!replayDate
+              ? 'Waiting for live replay clock...'
+              : isLiveMode
+                ? `Live replay synced through ${replayDate} · Showing latest ${displayedRows.length} of ${totalReplayTrades} executed ${totalReplayTrades === 1 ? 'trade' : 'trades'}`
+                : `Period ${appliedStart || startDate} to ${appliedEnd || endDate} · Showing latest ${displayedRows.length} of ${totalMatchingCount} ${totalMatchingCount === 1 ? 'trade' : 'trades'}`}
           </p>
         </div>
 
         <button
           type="button"
           onClick={handleDownloadCsv}
-          disabled={downloading || loading || !summary || summary.trade_count === 0}
+          disabled={downloading || loading || !replayDate || totalMatchingCount === 0}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-bold text-white bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 disabled:cursor-not-allowed transition shadow-sm"
+          title="Exports every trade in the selected period as a client-safe CSV"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path
@@ -210,28 +360,33 @@ export default function TradeHistoryFilter() {
               d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V4"
             />
           </svg>
-          {downloading ? 'Preparing CSV...' : 'Download Filtered CSV'}
+          {downloading
+            ? 'Preparing CSV...'
+            : totalMatchingCount > 0
+              ? `Download CSV (All ${totalMatchingCount})`
+              : 'Download CSV'}
         </button>
       </div>
 
-      {/* Filter Controls */}
-      <div className="px-6 py-4 bg-slate-50/70 border-b border-slate-200 space-y-3">
+      {/* Period Filter Controls (Bounded strictly to replayDate) */}
+      <div className="px-6 py-3.5 bg-slate-50/70 border-b border-slate-200 space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => applyPreset('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
-              activePreset === 'ALL'
+            onClick={() => applyPreset('LIVE')}
+            className={`px-3 py-1 rounded-md text-xs font-semibold border transition ${
+              isLiveMode
                 ? 'bg-[#0F766E] text-white border-[#0F766E]'
                 : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
             }`}
           >
-            All Time
+            All (Live)
           </button>
           <button
             type="button"
+            disabled={!replayDate}
             onClick={() => applyPreset('LAST_30')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+            className={`px-3 py-1 rounded-md text-xs font-semibold border transition disabled:opacity-50 ${
               activePreset === 'LAST_30'
                 ? 'bg-[#0F766E] text-white border-[#0F766E]'
                 : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
@@ -239,12 +394,12 @@ export default function TradeHistoryFilter() {
           >
             Last 30 Days
           </button>
-          {(meta?.years || []).map((yr) => (
+          {visibleYears.map((yr) => (
             <button
               key={yr}
               type="button"
               onClick={() => applyPreset(yr)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+              className={`px-3 py-1 rounded-md text-xs font-semibold font-mono border transition ${
                 activePreset === yr
                   ? 'bg-[#0F766E] text-white border-[#0F766E]'
                   : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
@@ -257,96 +412,87 @@ export default function TradeHistoryFilter() {
 
         <div className="flex flex-wrap items-end gap-3">
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
               From Date
             </label>
             <input
               type="date"
               value={startDate}
-              min={meta?.available_start_date || undefined}
-              max={meta?.available_end_date || undefined}
-              onChange={(e) => {
-                setActivePreset('CUSTOM');
-                setStartDate(e.target.value);
-              }}
-              className="px-3 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+              min={archiveStartDate || undefined}
+              max={replayDate || undefined}
+              disabled={!replayDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E] disabled:opacity-50"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
+            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
               To Date
             </label>
             <input
               type="date"
               value={endDate}
-              min={meta?.available_start_date || undefined}
-              max={meta?.available_end_date || undefined}
-              onChange={(e) => {
-                setActivePreset('CUSTOM');
-                setEndDate(e.target.value);
-              }}
-              className="px-3 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+              min={archiveStartDate || undefined}
+              max={replayDate || undefined}
+              disabled={!replayDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E] disabled:opacity-50"
             />
           </div>
 
-          {meta && meta.symbols.length > 1 && (
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">
-                Symbol
-              </label>
-              <select
-                value={symbol}
-                onChange={(e) => handleSymbolChange(e.target.value)}
-                className="px-3 py-1.5 text-xs font-mono text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30"
-              >
-                <option value="ALL">All Symbols</option>
-                {meta.symbols.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           <button
             type="button"
+            disabled={loading || !replayDate}
             onClick={handleApplyCustom}
-            disabled={loading}
-            className="px-4 py-1.5 rounded-lg text-xs font-bold bg-[#0284C7] hover:bg-[#0369A1] text-white transition disabled:opacity-50"
+            className="px-3.5 py-1.5 rounded-md text-xs font-bold bg-[#0284C7] hover:bg-[#0369A1] text-white transition disabled:opacity-50"
           >
-            {loading ? 'Loading...' : 'Apply Filter'}
+            {loading ? 'Filtering...' : 'Apply Filter'}
           </button>
+
+          {!isLiveMode && (
+            <button
+              type="button"
+              onClick={handleReturnToLive}
+              className="px-3 py-1.5 rounded-md text-xs font-semibold text-slate-600 bg-white border border-slate-300 hover:bg-slate-100 transition"
+            >
+              Reset to Live
+            </button>
+          )}
         </div>
 
         {error && (
-          <p className="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+          <p className="text-xs font-medium text-rose-600 bg-rose-50 border border-rose-200 rounded-md px-3 py-2">
             {error}
           </p>
         )}
       </div>
 
-      {/* Period Summary Strip */}
-      {summary && (
+      {/* Period Summary Strip (Shown when filtering a specific period) */}
+      {!isLiveMode && summary && (
         <div className="grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border-b border-slate-200 bg-white">
-          <div className="px-4 py-3">
-            <div className="text-[10px] font-bold text-slate-500 uppercase">Trades</div>
+          <div className="px-4 py-2.5">
+            <div className="text-[10px] font-bold text-slate-500 uppercase">Trades in Period</div>
             <div className="text-sm font-extrabold font-mono text-slate-900 mt-0.5">
               {summary.trade_count}
+              {summary.trade_count > MAX_TABLE_ROWS && (
+                <span className="text-[10px] font-normal text-slate-400 ml-1">
+                  (top {MAX_TABLE_ROWS} shown)
+                </span>
+              )}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-2.5">
             <div className="text-[10px] font-bold text-slate-500 uppercase">Period Net PnL</div>
             <div
               className={`text-sm font-extrabold font-mono mt-0.5 ${
-                summary.net_pnl >= 0 ? 'text-[#059669]' : 'text-[#E11D48]'
+                summary.net_pnl >= 0 ? 'text-emerald-600' : 'text-rose-600'
               }`}
             >
               {summary.net_pnl_display}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-2.5">
             <div className="text-[10px] font-bold text-slate-500 uppercase">Win Rate</div>
             <div className="text-sm font-extrabold font-mono text-slate-900 mt-0.5">
               {summary.win_rate_pct.toFixed(1)}%
@@ -355,105 +501,90 @@ export default function TradeHistoryFilter() {
               </span>
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-2.5">
             <div className="text-[10px] font-bold text-slate-500 uppercase">Best Trade</div>
-            <div className="text-sm font-extrabold font-mono text-[#059669] mt-0.5">
+            <div className="text-sm font-extrabold font-mono text-emerald-600 mt-0.5">
               {summary.best_trade_display}
             </div>
           </div>
-          <div className="px-4 py-3">
+          <div className="px-4 py-2.5">
             <div className="text-[10px] font-bold text-slate-500 uppercase">Worst Trade</div>
-            <div className="text-sm font-extrabold font-mono text-[#E11D48] mt-0.5">
+            <div className="text-sm font-extrabold font-mono text-rose-600 mt-0.5">
               {summary.worst_trade_display}
             </div>
           </div>
         </div>
       )}
 
-      {/* Filtered Table */}
+      {/* Unified Trade Table (Strictly Latest 10 Trades) */}
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50/75 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-              <th className="py-3 px-5">#</th>
-              <th className="py-3 px-5">Symbol</th>
-              <th className="py-3 px-5 text-center">Timestamp (UTC)</th>
-              <th className="py-3 px-5 text-right">Realized PnL</th>
-              <th className="py-3 px-5 text-right">Cumulative Balance</th>
-              <th className="py-3 px-5 text-right">ROI %</th>
+              <th className="py-3 px-6">Instrument / Symbol</th>
+              <th className="py-3 px-6 text-center">Date (UTC)</th>
+              <th className="py-3 px-6 text-center">Time (UTC)</th>
+              <th className="py-3 px-6 text-right">Realized PnL</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
             {loading ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-slate-400">
-                  Loading filtered trades...
+                <td colSpan={4} className="py-10 px-6 text-center text-slate-400">
+                  Loading period trades...
                 </td>
               </tr>
-            ) : pageRows.length === 0 ? (
+            ) : displayedRows.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-slate-400">
-                  No closed trades found for the selected date range.
+                <td colSpan={4} className="py-10 px-6 text-center text-slate-500">
+                  {isLiveMode
+                    ? 'No closed trades recorded yet.'
+                    : `No closed trades found in this date range through ${replayDate}.`}
                 </td>
               </tr>
             ) : (
-              pageRows.map((t) => (
-                <tr key={t.trade_num} className="hover:bg-slate-50/60 transition-colors">
-                  <td className="py-2.5 px-5 font-mono text-slate-500">{t.trade_num}</td>
-                  <td className="py-2.5 px-5 font-bold font-mono text-slate-900">{t.symbol}</td>
-                  <td className="py-2.5 px-5 text-center font-mono text-slate-500">{t.timestamp}</td>
-                  <td
-                    className={`py-2.5 px-5 text-right font-extrabold font-mono ${
-                      t.is_positive ? 'text-[#059669]' : 'text-[#E11D48]'
-                    }`}
+              displayedRows.map((t, idx) => {
+                const dateStr = extractDatePart(t.timestamp) || t.date || t.timestamp;
+                const timeStr = extractTimeHHMM(t.timestamp);
+                return (
+                  <tr
+                    key={`${t.trade_num}-${idx}`}
+                    className="hover:bg-slate-50/60 transition-colors"
                   >
-                    {t.pnl_display}
-                  </td>
-                  <td className="py-2.5 px-5 text-right font-mono text-slate-800">
-                    ${t.balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </td>
-                  <td
-                    className={`py-2.5 px-5 text-right font-mono font-semibold ${
-                      t.roi_pct >= 0 ? 'text-[#059669]' : 'text-[#E11D48]'
-                    }`}
-                  >
-                    {t.roi_pct >= 0 ? `+${t.roi_pct.toFixed(2)}%` : `${t.roi_pct.toFixed(2)}%`}
-                  </td>
-                </tr>
-              ))
+                    <td className="py-3 px-6">
+                      <span className="font-bold text-slate-900 font-mono tracking-tight">
+                        {formatInstrumentLabel(t.symbol)}
+                      </span>
+                    </td>
+                    <td className="py-3 px-6 text-center text-slate-600 font-mono text-xs">
+                      {dateStr}
+                    </td>
+                    <td className="py-3 px-6 text-center text-slate-500 font-mono text-xs">
+                      {timeStr || t.timestamp}
+                    </td>
+                    <td
+                      className={`py-3 px-6 text-right font-extrabold font-mono text-[13px] ${
+                        t.is_positive ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {t.pnl_display}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
 
-      {/* Pagination & Client-Safe Notice */}
-      <div className="px-6 py-3 bg-slate-50/50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500">
+      {/* Footer Note */}
+      <div className="px-6 py-2.5 bg-slate-50/50 border-t border-slate-200 text-[11px] text-slate-500 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
         <span>
-          CSV exports include client-safe audit fields only (execution pricing and position sizing remain proprietary).
+          Table displays the latest {MAX_TABLE_ROWS} closed trades for the active view (FIFO reverse chronological).
         </span>
-        {trades.length > PAGE_SIZE && (
-          <div className="flex items-center gap-2 font-mono">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40"
-            >
-              Prev
-            </button>
-            <span>
-              Page {page} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 disabled:opacity-40"
-            >
-              Next
-            </button>
-          </div>
-        )}
+        <span>
+          CSV export downloads all {totalMatchingCount} matching trades (client-safe fields only).
+        </span>
       </div>
     </div>
   );

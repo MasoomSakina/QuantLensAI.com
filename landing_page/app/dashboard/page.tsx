@@ -959,69 +959,12 @@ export default function UnifiedClientPortal() {
               )}
             </div>
 
-            {/* ===================================================================== */}
-            {/* CLOSED TRADES EXECUTION LEDGER                                        */}
-            {/* ===================================================================== */}
-            <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                    Closed Trades Execution Ledger
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Rolling Execution History (FIFO Reverse Chronological)
-                  </p>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50/75 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                      <th className="py-3 px-6">Instrument / Symbol</th>
-                      <th className="py-3 px-6 text-center">Date (UTC)</th>
-                      <th className="py-3 px-6 text-center">Time (UTC)</th>
-                      <th className="py-3 px-6 text-right">Realized PnL</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-                    {rollingTrades.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-10 px-6 text-center text-slate-500">
-                          No closed trades recorded yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      rollingTrades.map((t, idx) => {
-                        const dateStr = extractDatePart(t.timestamp) || t.timestamp;
-                        const timeStr = extractTimeHHMM(t.timestamp);
-                        return (
-                          <tr key={idx} className="hover:bg-slate-50/60 transition-colors">
-                            <td className="py-3 px-6">
-                              <span className="font-bold text-slate-900 font-mono tracking-tight">
-                                {formatInstrumentLabel(t.symbol)}
-                              </span>
-                            </td>
-                            <td className="py-3 px-6 text-center text-slate-600 font-mono text-xs">
-                              {dateStr}
-                            </td>
-                            <td className="py-3 px-6 text-center text-slate-500 font-mono text-xs">
-                              {timeStr || t.timestamp}
-                            </td>
-                            <td className={`py-3 px-6 text-right font-extrabold font-mono text-[13px] ${t.is_positive ? 'text-emerald-600' : 'text-rose-600'}`}>
-                              {t.pnl_display}
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Historical Trade Filter & Client-Safe CSV Export */}
-            <TradeHistoryFilter />
+            {/* Unified Replay-Synced Closed Trades Ledger (Latest 10 + Period Filter + Full CSV Export) */}
+            <TradeHistoryFilter
+              replayDate={(portfolioData as unknown as { date?: string } | null)?.date || null}
+              totalReplayTrades={(portfolioData as unknown as { total_closed_trades_count?: number } | null)?.total_closed_trades_count ?? 0}
+              rollingTrades={rollingTrades}
+            />
           </div>
         )}
 
