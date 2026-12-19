@@ -17,7 +17,11 @@ from typing import List, Dict, Any, Optional
 
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
+import csv
+import io
+import re
+import datetime
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 
 class PlaybackEngineState:
@@ -27,6 +31,9 @@ class PlaybackEngineState:
         self.speed_seconds: float = 1.0
         self.risk_snapshots: List[Dict[str, Any]] = []
         self.portfolio_snapshots: List[Dict[str, Any]] = []
+        self.trade_history: List[Dict[str, Any]] = []
+        self.trade_meta: Dict[str, Any] = {}
+        self.equity_curve: List[Dict[str, Any]] = []
 
     @property
     def total_days(self) -> int:
@@ -77,6 +84,26 @@ def load_snapshots_into_memory() -> None:
             print(f"[INFO] Loaded {len(engine.portfolio_snapshots)} portfolio snapshots from {path}")
             break
 
+    # 3. Ingest full client-safe Trade History & single Equity Curve
+    history_candidates = [
+        "trade_history.json",
+        os.path.join("data", "trade_history.json"),
+        os.path.join("public", "data", "trade_history.json"),
+        os.path.join("..", "trade_history.json"),
+    ]
+    for path in history_candidates:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            engine.trade_meta = payload.get("meta", {})
+            engine.trade_history = payload.get("trades", [])
+            engine.equity_curve = payload.get("equity_curve", [])
+            print(
+                f"[INFO] Loaded {len(engine.trade_history)} closed trades "
+                f"({engine.trade_meta.get('start_date')} -> {engine.trade_meta.get('end_date')}) from {path}"
+            )
+            break
+
 
 async def eod_ticker_background_loop() -> None:
     while True:
@@ -109,6 +136,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -138,13 +166,17 @@ def get_current_portfolio_snapshot():
     snap = engine.current_portfolio_snapshot
     if not snap:
         raise HTTPException(status_code=503, detail="Portfolio snapshots not loaded.")
+    payload_data = dict(snap)
+    if "equity_curve" not in payload_data and engine.equity_curve:
+        count = int(payload_data.get("total_closed_trades_count", 0))
+        payload_data["equity_curve"] = engine.equity_curve[: count + 1]
     return {
         "status": "success",
         "is_playing": engine.is_playing,
         "speed_seconds": engine.speed_seconds,
         "current_index": engine.current_index,
         "total_days": engine.total_days,
-        "data": snap
+        "data": payload_data
     }
 
 
@@ -177,7 +209,12 @@ def get_admin_state():
         "day_label": risk_snap["formatted_day"] if risk_snap else (port_snap["formatted_day"] if port_snap else "N/A"),
         "current_balance": port_snap["kpis"]["current_balance"] if port_snap else "$100,000",
         "total_roi_pct": port_snap["kpis"]["total_roi_pct"] if port_snap else "+0.00%",
-        "total_trades": port_snap["total_closed_trades_count"] if port_snap else 0
+        "total_trades": port_snap["total_closed_trades_count"] if port_snap else 0,
+        "total_trades_available": len(engine.trade_history),
+        "start_date": engine.trade_meta.get("start_date"),
+        "end_date": engine.trade_meta.get("end_date"),
+        "years": engine.trade_meta.get("years", []),
+        "symbols": engine.trade_meta.get("symbols", [])
     }
 
 
@@ -188,7 +225,7 @@ def toggle_playback():
 
 
 @app.post("/api/admin/seek")
-def seek_day(day_index: int = Query(..., ge=0, le=365)):
+def seek_day(day_index: int = Query(..., ge=0)):
     if day_index >= engine.total_days:
         raise HTTPException(status_code=400, detail="Invalid day index.")
     engine.current_index = day_index
@@ -206,6 +243,148 @@ def reset_to_start():
     engine.is_playing = False
     engine.current_index = 0
     return {"status": "ok", "current_index": 0, "is_playing": False}
+
+
+
+
+# =====================================================================
+# Trade History Filter & Client-Safe CSV Export Endpoints
+# =====================================================================
+
+def _validate_iso_date(value: Optional[str], field_name: str) -> Optional[str]:
+    if not value:
+        return None
+    val = value.strip()
+    try:
+        datetime.date.fromisoformat(val)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}; expected YYYY-MM-DD.")
+    return val
+
+
+def _csv_safe_text(val: Any) -> str:
+    s = str(val)
+    return ("'" + s) if s and s[0] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
+def _filter_trades(
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    symbol: Optional[str] = None,
+) -> tuple[List[Dict[str, Any]], Optional[str], Optional[str], str]:
+    s_date = _validate_iso_date(start_date, "start_date")
+    e_date = _validate_iso_date(end_date, "end_date")
+    if s_date and e_date and s_date > e_date:
+        raise HTTPException(status_code=400, detail="start_date must be on or before end_date.")
+
+    sym_filter = (symbol or "ALL").strip().upper()
+    rows = engine.trade_history
+    if s_date:
+        rows = [t for t in rows if t.get("date", "") >= s_date]
+    if e_date:
+        rows = [t for t in rows if t.get("date", "") <= e_date]
+    if sym_filter and sym_filter != "ALL":
+        rows = [t for t in rows if str(t.get("symbol", "")).upper() == sym_filter]
+
+    return rows, s_date, e_date, sym_filter
+
+
+def _fmt_usd(val: float) -> str:
+    return f"+${val:,.2f}" if val >= 0 else f"-${abs(val):,.2f}"
+
+
+@app.get("/api/portfolio/trades")
+def get_filtered_trades(
+    start_date: Optional[str] = Query(None, description="Inclusive start date (YYYY-MM-DD)"),
+    end_date: Optional[str] = Query(None, description="Inclusive end date (YYYY-MM-DD)"),
+    symbol: Optional[str] = Query("ALL", description="Clean symbol ticker or ALL"),
+    order: str = Query("desc", pattern="^(asc|desc)$"),
+):
+    if not engine.trade_history:
+        raise HTTPException(status_code=503, detail="Trade history not loaded. Run generate_portfolio_snapshots.py.")
+
+    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol)
+    ordered = list(reversed(filtered)) if order == "desc" else list(filtered)
+
+    count = len(filtered)
+    net_pnl = round(sum(float(t["realized_pnl"]) for t in filtered), 2)
+    wins = sum(1 for t in filtered if float(t["realized_pnl"]) > 0)
+    losses = sum(1 for t in filtered if float(t["realized_pnl"]) < 0)
+    win_rate = round((wins / count) * 100.0, 2) if count else 0.0
+    best_val = max((float(t["realized_pnl"]) for t in filtered), default=0.0)
+    worst_val = min((float(t["realized_pnl"]) for t in filtered), default=0.0)
+    base_nav = float(engine.trade_meta.get("starting_capital", 100000.0))
+
+    return {
+        "status": "success",
+        "meta": {
+            "available_start_date": engine.trade_meta.get("start_date"),
+            "available_end_date": engine.trade_meta.get("end_date"),
+            "total_available_trades": len(engine.trade_history),
+            "years": engine.trade_meta.get("years", []),
+            "symbols": engine.trade_meta.get("symbols", []),
+            "applied_start_date": s_date or engine.trade_meta.get("start_date"),
+            "applied_end_date": e_date or engine.trade_meta.get("end_date"),
+            "applied_symbol": sym_filter,
+        },
+        "summary": {
+            "trade_count": count,
+            "net_pnl": net_pnl,
+            "net_pnl_display": _fmt_usd(net_pnl),
+            "wins": wins,
+            "losses": losses,
+            "win_rate_pct": win_rate,
+            "best_trade": round(best_val, 2),
+            "best_trade_display": _fmt_usd(best_val) if count else "$0.00",
+            "worst_trade": round(worst_val, 2),
+            "worst_trade_display": _fmt_usd(worst_val) if count else "$0.00",
+            "roi_pct_on_principal": round((net_pnl / base_nav) * 100.0, 2) if base_nav else 0.0,
+        },
+        "trades": ordered,
+    }
+
+
+@app.get("/api/portfolio/trades/export")
+def export_filtered_trades_csv(
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    symbol: Optional[str] = Query("ALL"),
+):
+    if not engine.trade_history:
+        raise HTTPException(status_code=503, detail="Trade history not loaded.")
+
+    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol)
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Trade_Number",
+        "Timestamp_UTC",
+        "Symbol",
+        "Realized_PnL_USD",
+        "Cumulative_Balance_USD",
+        "Cumulative_ROI_Pct",
+    ])
+    for t in filtered:
+        writer.writerow([
+            int(t["trade_num"]),
+            _csv_safe_text(t["timestamp"]),
+            _csv_safe_text(t["symbol"]),
+            f"{float(t['realized_pnl']):.2f}",
+            f"{float(t['balance']):.2f}",
+            f"{float(t['roi_pct']):.2f}",
+        ])
+
+    s_label = re.sub(r"[^0-9-]", "", s_date or str(engine.trade_meta.get("start_date", "start")))
+    e_label = re.sub(r"[^0-9-]", "", e_date or str(engine.trade_meta.get("end_date", "end")))
+    sym_label = re.sub(r"[^A-Za-z0-9_-]", "", sym_filter) or "ALL"
+    filename = f"quantlensai_trades_{sym_label}_{s_label}_to_{e_label}.csv"
+
+    return StreamingResponse(
+        iter([buf.getvalue().encode("utf-8")]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # =====================================================================
@@ -404,9 +583,9 @@ def serve_dashboard_page():
     const SVG_WIDTH = 800;
     const SVG_TOP = 30;
     const SVG_HEIGHT = 200;
-    const Y_MIN = 100000.0;
-    const Y_MAX = 126000.0;
-    const TOTAL_TRADES_SCALE = 23;
+    let Y_MIN = 95000.0;
+    let Y_MAX = 126000.0;
+    let TOTAL_TRADES_SCALE = 1;
 
     function mapCoordinate(tradeNum, balance) {
       const x = SVG_LEFT + (Math.min(tradeNum, TOTAL_TRADES_SCALE) / TOTAL_TRADES_SCALE) * SVG_WIDTH;
@@ -451,6 +630,13 @@ def serve_dashboard_page():
 
         // 2. Synchronize Interactive Equity Progression Vector Curve
         if (curve.length > 0) {
+          TOTAL_TRADES_SCALE = Math.max(1, curve[curve.length - 1].trade_num);
+          const balances = curve.map(p => p.balance);
+          const bMin = Math.min(...balances);
+          const bMax = Math.max(...balances);
+          const pad = Math.max(1000, (bMax - bMin) * 0.08);
+          Y_MIN = Math.floor(bMin - pad);
+          Y_MAX = Math.ceil(bMax + pad);
           let pathD = "";
           let polyPoints = [`${SVG_LEFT},${SVG_TOP + SVG_HEIGHT}`];
           let markersHtml = "";
@@ -1170,11 +1356,12 @@ def serve_admin_panel():
         document.getElementById('hudDate').innerText = data.display_date;
         document.getElementById('hudDay').innerText = `Day ${data.current_index + 1} / ${data.total_days}`;
         document.getElementById('hudBalance').innerText = data.current_balance;
-        document.getElementById('hudTrades').innerText = `${data.total_trades} / 23`;
+        document.getElementById('hudTrades').innerText = `${data.total_trades} / ${data.total_trades_available || data.total_trades}`;
         
         if (!isUserDragging) {
+          slider.max = Math.max(0, data.total_days - 1);
           slider.value = data.current_index;
-          document.getElementById('scrubberPercent').innerText = `${((data.current_index / 365) * 100).toFixed(1)}%`;
+          document.getElementById('scrubberPercent').innerText = `${((data.current_index / Math.max(1, data.total_days - 1)) * 100).toFixed(1)}%`;
         }
 
         const badge = document.getElementById('engineStatusBadge');

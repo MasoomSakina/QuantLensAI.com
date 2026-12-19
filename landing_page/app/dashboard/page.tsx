@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useId, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabaseClient';
 import ConsoleShell, { SidebarItem } from '@/components/ConsoleShell';
+import TradeHistoryFilter from '@/components/TradeHistoryFilter';
 
 export const dynamic = 'force-dynamic';
 
@@ -915,6 +916,8 @@ export default function UnifiedClientPortal() {
                     {chartGeometry.points.map((item, idx) => {
                       const isLatest = idx === chartGeometry.points.length - 1;
                       const isHovered = idx === hoveredPointIdx;
+                      const markerStep = Math.max(1, Math.ceil(chartGeometry.points.length / 120));
+                      if (!isLatest && !isHovered && chartGeometry.points.length > 120 && idx % markerStep !== 0) return null;
                       const dotColor = isLatest ? '#10B981' : item.pt.pnl < 0 ? '#F43F5E' : '#0284C7';
                       return (
                         <g
@@ -1016,6 +1019,9 @@ export default function UnifiedClientPortal() {
                 </table>
               </div>
             </div>
+
+            {/* Historical Trade Filter & Client-Safe CSV Export */}
+            <TradeHistoryFilter />
           </div>
         )}
 

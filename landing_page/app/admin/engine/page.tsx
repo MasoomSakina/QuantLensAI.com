@@ -2,15 +2,35 @@
 
 import { useState, useEffect } from 'react';
 
+interface EngineState {
+  is_playing: boolean;
+  current_index: number;
+  total_days: number;
+  speed_seconds: number;
+  display_date: string;
+  current_balance: string;
+  total_trades: number;
+  total_trades_available?: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  years?: string[];
+  symbols?: string[];
+}
+
 export default function AdminEnginePage() {
-  const [engineState, setEngineState] = useState({
+  const [engineState, setEngineState] = useState<EngineState>({
     is_playing: false,
     current_index: 0,
-    total_days: 366,
+    total_days: 3249,
     speed_seconds: 1.0,
     display_date: 'N/A',
     current_balance: '$100,000',
     total_trades: 0,
+    total_trades_available: 0,
+    start_date: null,
+    end_date: null,
+    years: [],
+    symbols: [],
   });
 
   const [isDragging, setIsDragging] = useState(false);
@@ -21,7 +41,11 @@ export default function AdminEnginePage() {
   const [customStartingBalance, setCustomStartingBalance] = useState(100000);
   const [tempBalanceInput, setTempBalanceInput] = useState('100000');
 
-  const backendUrl = (typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)) ? 'https://api.quantlensai.com' : (process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000');
+  const backendUrl =
+    typeof window !== 'undefined' &&
+    !['localhost', '127.0.0.1'].includes(window.location.hostname)
+      ? 'https://api.quantlensai.com'
+      : process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000';
 
   // 1. Polling the FastAPI Backend State
   const fetchState = async () => {
@@ -79,12 +103,21 @@ export default function AdminEnginePage() {
     setIsEditingBalance(false);
   };
 
+  // Compute day_index dynamically in UTC for any year present in the active dataset
+  const getDayIndexForYear = (yr: string): number => {
+    if (!engineState.start_date) return 0;
+    const startMs = Date.parse(`${engineState.start_date}T00:00:00Z`);
+    const targetMs = Date.parse(`${yr}-01-01T00:00:00Z`);
+    if (Number.isNaN(startMs) || Number.isNaN(targetMs) || targetMs <= startMs) return 0;
+    const diffDays = Math.round((targetMs - startMs) / 86400000);
+    return Math.min(Math.max(0, diffDays), Math.max(0, engineState.total_days - 1));
+  };
+
   // 3. UI Derived & Scaled Values
   const currentIndex = isDragging ? dragValue : engineState.current_index;
+  const maxIndex = Math.max(0, engineState.total_days - 1);
   const progressPercent =
-    engineState.total_days > 0
-      ? ((currentIndex / (engineState.total_days - 1)) * 100).toFixed(1)
-      : '0.0';
+    maxIndex > 0 ? ((currentIndex / maxIndex) * 100).toFixed(1) : '0.0';
 
   const parseBackendBalance = (val: string) => Number(val.replace(/[^0-9.-]+/g, ''));
   const backendRawNum = parseBackendBalance(engineState.current_balance || '$100,000');
@@ -94,6 +127,12 @@ export default function AdminEnginePage() {
     currency: 'USD',
     maximumFractionDigits: 0,
   }).format(backendRawNum * scalingMultiplier);
+
+  const availableYears = engineState.years || [];
+  const totalTradesDenominator =
+    engineState.total_trades_available && engineState.total_trades_available > 0
+      ? engineState.total_trades_available
+      : engineState.total_trades;
 
   return (
     <div className="space-y-6">
@@ -143,12 +182,12 @@ export default function AdminEnginePage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
                 </svg>
               </button>
-              <span className="text-base font-extrabold text-slate-900 w-[110px]">
+              <span className="text-base font-extrabold text-slate-900 min-w-[110px]">
                 {engineState.display_date}
               </span>
               <button
                 type="button"
-                onClick={() => seekTo(Math.min(engineState.total_days - 1, currentIndex + 1))}
+                onClick={() => seekTo(Math.min(maxIndex, currentIndex + 1))}
                 className="p-1 rounded bg-white border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 transition shadow-sm"
                 title="Step Forward 1 Day"
               >
@@ -223,7 +262,7 @@ export default function AdminEnginePage() {
               Closed Trades
             </span>
             <span className="text-base font-extrabold text-amber-600 mt-1 block font-mono">
-              {engineState.total_trades} / 23
+              {engineState.total_trades} / {totalTradesDenominator}
             </span>
           </div>
         </div>
@@ -239,7 +278,7 @@ export default function AdminEnginePage() {
           <input
             type="range"
             min="0"
-            max={Math.max(0, engineState.total_days - 1)}
+            max={maxIndex}
             value={currentIndex}
             onChange={handleSliderChange}
             onMouseUp={() => setIsDragging(false)}
@@ -247,9 +286,9 @@ export default function AdminEnginePage() {
             className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
           />
           <div className="flex justify-between text-[10px] text-slate-400 uppercase font-mono">
-            <span>Start</span>
-            <span>Mid-Year</span>
-            <span>End</span>
+            <span>{engineState.start_date || 'Start'}</span>
+            <span>Mid-Timeline</span>
+            <span>{engineState.end_date || 'End'}</span>
           </div>
         </div>
 
@@ -349,40 +388,50 @@ export default function AdminEnginePage() {
             </div>
           </div>
 
-          {/* Bookmarks */}
+          {/* Dynamic Year Bookmarks */}
           <div>
             <span className="text-xs font-bold text-slate-700 block mb-3 uppercase tracking-wider">
-              Key Timeline Bookmarks
+              Timeline Year Bookmarks
             </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <button
-                type="button"
-                onClick={() => seekTo(0)}
-                className="py-2 px-2 rounded-md text-[10px] font-bold uppercase tracking-wider border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-              >
-                Jan 01
-              </button>
-              <button
-                type="button"
-                onClick={() => seekTo(14)}
-                className="py-2 px-2 rounded-md text-[10px] font-bold uppercase tracking-wider border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-              >
-                Jan 15
-              </button>
-              <button
-                type="button"
-                onClick={() => seekTo(95)}
-                className="py-2 px-2 rounded-md text-[10px] font-bold uppercase tracking-wider border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-              >
-                Apr 05
-              </button>
-              <button
-                type="button"
-                onClick={() => seekTo(362)}
-                className="py-2 px-2 rounded-md text-[10px] font-bold uppercase tracking-wider border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-              >
-                Dec 28
-              </button>
+            <div className="flex flex-wrap gap-2">
+              {availableYears.length > 0 ? (
+                <>
+                  {availableYears.map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => seekTo(getDayIndexForYear(yr))}
+                      className="py-1.5 px-3 rounded-md text-[11px] font-bold font-mono border border-slate-200 bg-white hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 text-slate-600 transition"
+                    >
+                      {yr}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => seekTo(maxIndex)}
+                    className="py-1.5 px-3 rounded-md text-[11px] font-bold uppercase tracking-wider border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                  >
+                    Latest
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => seekTo(0)}
+                    className="py-1.5 px-3 rounded-md text-[11px] font-bold uppercase tracking-wider border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
+                  >
+                    Start
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => seekTo(maxIndex)}
+                    className="py-1.5 px-3 rounded-md text-[11px] font-bold uppercase tracking-wider border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition"
+                  >
+                    Latest
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
