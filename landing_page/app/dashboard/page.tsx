@@ -47,54 +47,6 @@ interface PortfolioData {
   equity_curve: EquityPoint[];
 }
 
-// --- Types: Module 02 Risk Telemetry ---
-interface RiskKPIs {
-  gross_exposure_pct: string;
-  gross_dollar: string;
-  net_directional_bias_pct: string;
-  leverage_multiple: string;
-  var_display: string;
-  var_95_dollar: string;
-  var_99_dollar: string;
-  var_subtext: string;
-}
-
-interface StressScenario {
-  scenario: string;
-  subtext: string;
-  simulated_vector: string;
-  client_impact_dollar: string;
-  solvency_status: string;
-}
-
-interface Forensics {
-  beta: string;
-  momentum_tilt: string;
-  carry_tilt: string;
-  alpha_pct: string;
-  t_stat: string;
-  info_ratio: string;
-  win_rate: string;
-  style_drift: string;
-}
-
-interface Liquidity {
-  adv_part: string;
-  peak_part: string;
-  exit_days: string;
-  conv_pct: string;
-  hours_to_cash: string;
-  slippage: string;
-  lcr: string;
-}
-
-interface RiskData {
-  kpis: RiskKPIs;
-  stress_matrix: StressScenario[];
-  forensics: Forensics;
-  liquidity: Liquidity;
-}
-
 // --- Types: Module 03 Supabase Distributed Reports ---
 interface DistributedReport {
   id: string;
@@ -175,12 +127,11 @@ export default function UnifiedClientPortal() {
   const supabase = createClient();
   const gradientId = useId();
 
-  const [activeTab, setActiveTab] = useState<'performance' | 'risk' | 'reporting'>('performance');
+  const [activeTab, setActiveTab] = useState<'performance' | 'reporting'>('performance');
   const [userId, setUserId] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');
   const [userRole, setUserRole] = useState<'client' | 'admin'>('client');
   const [portfolioData, setPortfolioData] = useState<PortfolioData | null>(null);
-  const [riskData, setRiskData] = useState<RiskData | null>(null);
 
   // --- Dynamic Equity Curve Filter States ---
   const [equityStartDate, setEquityStartDate] = useState<string>('');
@@ -325,20 +276,13 @@ export default function UnifiedClientPortal() {
     async function pollTelemetry() {
       if (typeof window !== 'undefined' && window.location.protocol === 'https:' && backendUrl.startsWith('http://')) return;
       try {
-        const [portRes, riskRes] = await Promise.all([
-          fetch(`${backendUrl}/api/portfolio/current`, { cache: 'no-store' }),
-          fetch(`${backendUrl}/api/risk/current`, { cache: 'no-store' }),
-        ]);
+        const portRes = await fetch(`${backendUrl}/api/portfolio/current`, { cache: 'no-store' });
 
         if (portRes.ok) {
           const portJson = await portRes.json();
           if (portJson?.data) setPortfolioData(portJson.data);
         }
 
-        if (riskRes.ok) {
-          const riskJson = await riskRes.json();
-          if (riskJson?.data) setRiskData(riskJson.data);
-        }
       } catch {
         // Silent retry on next polling interval
       }
@@ -365,17 +309,6 @@ export default function UnifiedClientPortal() {
       icon: (
         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
           <path d="M5 3a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2V5a2 2 0 00-2-2H5zM5 11a2 2 0 00-2 2v2a2 2 0 002 2h2a2 2 0 002-2v-2a2 2 0 00-2-2H5zM11 5a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V5zM11 13a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
-        </svg>
-      ),
-    },
-    {
-      id: 'risk',
-      label: 'Risk Monitoring Console',
-      active: activeTab === 'risk',
-      onClick: () => setActiveTab('risk'),
-      icon: (
-        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       ),
     },
@@ -568,17 +501,10 @@ export default function UnifiedClientPortal() {
       ? chartGeometry.points[hoveredPointIdx]
       : chartGeometry.points[chartGeometry.points.length - 1] || null;
 
-  // Risk metrics references
-  const rKpis = riskData?.kpis;
-  const rStress = riskData?.stress_matrix || [];
-  const rForensics = riskData?.forensics;
-  const rLiquidity = riskData?.liquidity;
 
   const activeTitle =
     activeTab === 'performance'
       ? 'Performance Dashboard'
-      : activeTab === 'risk'
-      ? 'Risk Monitoring Console'
       : 'Quarterly Reporting';
 
   const formatPublishedDate = (isoDate: string) =>
@@ -965,155 +891,6 @@ export default function UnifiedClientPortal() {
               totalReplayTrades={(portfolioData as unknown as { total_closed_trades_count?: number } | null)?.total_closed_trades_count ?? 0}
               rollingTrades={rollingTrades}
             />
-          </div>
-        )}
-
-        {/* ========================================================================= */}
-        {/* VIEW 2: QUANTITATIVE RISK MONITORING CONSOLE (MODULE 02)                  */}
-        {/* ========================================================================= */}
-        {activeTab === 'risk' && (
-          <div className="space-y-6">
-            {/* Top Exposure & Risk Metric Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#6366F1] p-5 shadow-sm flex flex-col justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Gross Market Exposure</span>
-                  <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {rKpis?.gross_exposure_pct || '142.5%'}
-                  </div>
-                </div>
-                <p className="text-[12px] text-slate-500 leading-snug">
-                  Active committed capital: <strong className="font-mono text-slate-700">{rKpis?.gross_dollar || '$142,500'}</strong>.
-                </p>
-              </div>
-
-              <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#0284C7] p-5 shadow-sm flex flex-col justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Net Directional Bias</span>
-                  <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {rKpis?.net_directional_bias_pct || '+4.2%'}
-                  </div>
-                </div>
-                <p className="text-[12px] text-slate-500 leading-snug">Confirming systematic market-neutral posture.</p>
-              </div>
-
-              <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#F43F5E] p-5 shadow-sm flex flex-col justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Leverage Multiple</span>
-                  <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {rKpis?.leverage_multiple || '1.42×'}
-                  </div>
-                </div>
-                <p className="text-[12px] text-slate-500 leading-snug">Compliance buffer against 2.50× ceiling.</p>
-              </div>
-
-              <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#10B981] p-5 shadow-sm flex flex-col justify-between">
-                <div>
-                  <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">1-Day VaR (95% / 99%)</span>
-                  <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {rKpis?.var_display || '0.82% / 1.45%'}
-                  </div>
-                </div>
-                <p className="text-[12px] text-slate-500 leading-snug">
-                  Max expected daily loss: <strong className="font-mono text-slate-700">{rKpis?.var_95_dollar || '-$820'}</strong> (95%).
-                </p>
-              </div>
-            </div>
-
-            {/* Scenario Stress Testing Matrix */}
-            <div className="bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-200 gap-2">
-                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  Scenario Stress Testing (Black Swan Crash Simulation Matrix)
-                </h2>
-                <span className="text-xs font-bold text-[#DC2626] tracking-wide">Historical Replay Shocks</span>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50/75 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                      <th className="py-3 px-6">Shock Scenario</th>
-                      <th className="py-3 px-6">Simulated Vector</th>
-                      <th className="py-3 px-6 text-center">Impact ($100k NAV)</th>
-                      <th className="py-3 px-6 text-center">Solvency Buffer</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-                    {rStress.map((s, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                        <td className="py-3.5 px-6">
-                          <div className="font-bold text-slate-900">{s.scenario}</div>
-                          <div className="text-[11px] text-slate-400 mt-0.5">{s.subtext}</div>
-                        </td>
-                        <td className="py-3.5 px-6 text-slate-600 font-medium">{s.simulated_vector}</td>
-                        <td className="py-3.5 px-6 text-center font-extrabold text-slate-900 font-mono">
-                          {s.client_impact_dollar}
-                        </td>
-                        <td className="py-3.5 px-6 text-center">
-                          <span className="inline-block px-3 py-1 rounded bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] text-[11px] font-bold tracking-tight">
-                            {s.solvency_status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Forensic Governance Panels (Attribution & Liquidity) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-white rounded-lg border border-slate-200 p-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
-                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Factor Attribution &amp; Multi-Factor Risk
-                  </h3>
-                  <span className="text-[10px] font-extrabold text-[#6366F1] uppercase px-2 py-0.5 rounded bg-indigo-50 border border-indigo-100">
-                    Barra Model
-                  </span>
-                </div>
-                <ul className="space-y-3.5 text-xs text-slate-600 leading-relaxed">
-                  <li className="flex items-start gap-2">
-                    <span className="text-[#0284C7] font-bold select-none mt-0.5">■</span>
-                    <span>
-                      <strong className="font-semibold text-slate-900">Factor Decomposition:</strong> Market Beta (β = <span className="font-mono font-bold text-slate-900">{rForensics?.beta || '0.04'}</span>), Momentum (<span className="font-mono font-bold text-slate-900">{rForensics?.momentum_tilt || '+1.18σ'}</span>), and Carry (<span className="font-mono font-bold text-slate-900">{rForensics?.carry_tilt || '+0.32σ'}</span>).
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="text-[#0284C7] font-bold select-none mt-0.5">■</span>
-                    <span>
-                      <strong className="font-semibold text-slate-900">Quant Alpha vs Luck:</strong> Alpha: <span className="font-mono font-bold text-emerald-600">{rForensics?.alpha_pct || '+15.0%'}</span>, t-stat: <span className="font-mono font-bold text-slate-800">{rForensics?.t_stat || '2.88'}</span>, Win Rate: <span className="font-mono font-bold text-slate-800">{rForensics?.win_rate || '62.4%'}</span>.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-
-              <div className="bg-white rounded-lg border border-slate-200 p-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
-                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Liquidity Profile &amp; Days to Liquidate
-                  </h3>
-                  <span className="text-[10px] font-extrabold text-[#059669] uppercase px-2 py-0.5 rounded bg-emerald-50 border border-emerald-100">
-                    Order Book Depth
-                  </span>
-                </div>
-                <ul className="space-y-3.5 text-xs text-slate-600 leading-relaxed">
-                  <li className="flex items-start gap-2">
-                    <span className="text-[#0284C7] font-bold select-none mt-0.5">■</span>
-                    <span>
-                      <strong className="font-semibold text-slate-900">Order Book ADV:</strong> Average participation <span className="font-mono font-bold text-slate-900">{rLiquidity?.adv_part || '0.43%'}</span> (Cap ≤ 5%).
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <span className="text-[#0284C7] font-bold select-none mt-0.5">■</span>
-                    <span>
-                      <strong className="font-semibold text-slate-900">Orderly Exit Horizon:</strong> <span className="font-mono font-bold text-slate-900">{rLiquidity?.conv_pct || '98.5%'}</span> converted to USD within <span className="font-mono font-bold text-slate-900">{rLiquidity?.hours_to_cash || '5.0 hours'}</span>.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-            </div>
           </div>
         )}
 
