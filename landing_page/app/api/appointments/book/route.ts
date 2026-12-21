@@ -11,6 +11,19 @@ export async function POST(request: Request) {
     const inquiryFocus = String(body.inquiryFocus || '').trim();
     const appointmentDate = String(body.appointmentDate || '').trim();
     const timeSlot = String(body.timeSlot || '').trim();
+    const reason = String(body.reason || '').trim() || null;
+    const portalMessage = String(body.message || '').trim() || null;
+
+    const rawInitialAmount =
+      body.initialAmount !== null &&
+      body.initialAmount !== undefined &&
+      body.initialAmount !== ''
+        ? Number(body.initialAmount)
+        : null;
+    const initialAmount =
+      rawInitialAmount !== null && Number.isFinite(rawInitialAmount) && rawInitialAmount > 0
+        ? Math.round(rawInitialAmount * 100) / 100
+        : null;
 
     if (!fullName || !email || !inquiryFocus || !appointmentDate || !timeSlot) {
       return NextResponse.json(
@@ -26,7 +39,13 @@ export async function POST(request: Request) {
       );
     }
 
-    // Compute 30-minute UTC window
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate) || !/^\d{2}:\d{2}$/.test(timeSlot)) {
+      return NextResponse.json(
+        { error: 'Invalid date or time slot format.' },
+        { status: 400 }
+      );
+    }
+
     const startIso = `${appointmentDate}T${timeSlot}:00.000Z`;
     const startDateObj = new Date(startIso);
     if (Number.isNaN(startDateObj.getTime())) {
@@ -56,17 +75,43 @@ export async function POST(request: Request) {
     const adminEmail = (process.env.ADMIN_EMAIL || 'masoomsakina88@gmail.com').trim();
     const bookingUid = crypto.randomUUID();
 
-    // 1. Save booking to Supabase (INSERT-only so anon RLS policy succeeds without SELECT/UPDATE)
-    const { error: dbError } = await supabase
-      .from('appointments')
-      .insert({
-        full_name: fullName,
-        email,
-        inquiry_focus: inquiryFocus,
-        appointment_date: appointmentDate,
-        time_slot: timeSlot,
-        status: 'Confirmed',
-      });
+    // Verify optional Bearer token so user_id cannot be spoofed from request body
+    let verifiedUserId: string | null = null;
+    const authHeader = request.headers.get('authorization') || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) {
+        const { data: authUser, error: authErr } = await supabase.auth.getUser(token);
+        if (!authErr && authUser?.user?.id) {
+          verifiedUserId = authUser.user.id;
+        }
+      }
+    }
+
+    // 1. Save booking to Supabase (INSERT-only so anon RLS succeeds without SELECT/UPDATE)
+    const baseRow = {
+      full_name: fullName,
+      email,
+      inquiry_focus: inquiryFocus,
+      appointment_date: appointmentDate,
+      time_slot: timeSlot,
+      status: 'Confirmed',
+    };
+
+    const extendedRow = {
+      ...baseRow,
+      ...(verifiedUserId ? { user_id: verifiedUserId } : {}),
+      ...(reason ? { reason } : {}),
+      ...(portalMessage ? { message: portalMessage } : {}),
+      ...(initialAmount !== null ? { initial_amount: initialAmount } : {}),
+    };
+
+    let { error: dbError } = await supabase.from('appointments').insert(extendedRow);
+    if (dbError && (dbError.code === '42703' || dbError.code === 'PGRST204')) {
+      console.warn('[book] Extended appointments columns unavailable; retrying base insert:', dbError.message);
+      const retry = await supabase.from('appointments').insert(baseRow);
+      dbError = retry.error;
+    }
 
     if (dbError) {
       return NextResponse.json(
@@ -82,7 +127,6 @@ export async function POST(request: Request) {
       `Inquiry Focus: ${inquiryFocus}`,
     ].join('\n');
 
-    // Pre-filled Google Calendar link returned immediately to the client modal & included in emails
     const compactStart = startIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const compactEnd = endIso.replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const googleCalendarUrl = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(

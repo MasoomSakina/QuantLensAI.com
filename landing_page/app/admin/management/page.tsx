@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabaseClient';
 
 interface ProfileUser {
@@ -10,14 +10,25 @@ interface ProfileUser {
   role: string;
   capital: number | null;
   status: string;
+  client_type?: 'viewer' | 'investor' | null;
+  initial_capital?: number | null;
+  investment_start_date?: string | null;
+  investment_unit_price?: number | null;
+  investment_after_trade_num?: number | null;
+}
+
+function getTodayIsoUTC(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 export default function AdminManagementPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const [users, setUsers] = useState<ProfileUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+  const [tierMigrationMissing, setTierMigrationMissing] = useState(false);
 
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -27,20 +38,51 @@ export default function AdminManagementPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // Activate Investor modal states
+  const [activateUser, setActivateUser] = useState<ProfileUser | null>(null);
+  const [activateAmount, setActivateAmount] = useState<string>('100000');
+  const [activateDate, setActivateDate] = useState<string>(getTodayIsoUTC);
+  const [activateUnitPrice, setActivateUnitPrice] = useState<string>('1.0000');
+  const [activateTradeNum, setActivateTradeNum] = useState<string>('0');
+  const [activateLoadingMeta, setActivateLoadingMeta] = useState<boolean>(false);
+  const [activating, setActivating] = useState<boolean>(false);
+  const [activateError, setActivateError] = useState<string>('');
+
   const fetchUsers = useCallback(async () => {
     setLoading(true);
     setErrorMsg('');
 
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, name, email, role, capital, status')
+      .select(
+        'id, name, email, role, capital, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
+      )
       .neq('status', 'left')
       .order('role', { ascending: true });
 
-    if (error) {
+    if (
+      error &&
+      (error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        /client_type|initial_capital|investment_/i.test(error.message || ''))
+    ) {
+      setTierMigrationMissing(true);
+      const fallback = await supabase
+        .from('profiles')
+        .select('id, name, email, role, capital, status')
+        .neq('status', 'left')
+        .order('role', { ascending: true });
+
+      if (fallback.error) {
+        setErrorMsg(fallback.error.message);
+      } else {
+        setUsers((fallback.data as ProfileUser[]) || []);
+      }
+    } else if (error) {
       setErrorMsg(error.message);
     } else {
-      setUsers(data || []);
+      setTierMigrationMissing(false);
+      setUsers((data as ProfileUser[]) || []);
     }
     setLoading(false);
   }, [supabase]);
@@ -105,6 +147,134 @@ export default function AdminManagementPage() {
     setDeletingId(null);
   };
 
+  const openActivateModal = async (e: React.MouseEvent, user: ProfileUser) => {
+    e.stopPropagation();
+    setActivateUser(user);
+    setActivateAmount('100000');
+    setActivateDate(getTodayIsoUTC());
+    setActivateUnitPrice('1.0000');
+    setActivateTradeNum('0');
+    setActivateError('');
+    setInfoMsg('');
+
+    const backendUrl =
+      typeof window !== 'undefined' && !['localhost', '127.0.0.1'].includes(window.location.hostname)
+        ? 'https://api.quantlensai.com'
+        : process.env.NEXT_PUBLIC_BACKEND_API_URL || 'http://localhost:8000';
+
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:' && backendUrl.startsWith('http://')) {
+      return;
+    }
+
+    setActivateLoadingMeta(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`${backendUrl}/api/portfolio/current`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const kpis = json?.data?.kpis;
+        const curve = Array.isArray(json?.data?.equity_curve) ? json.data.equity_curve : [];
+        const base = Number(kpis?.invested_capital_num) || 100000;
+        const curBal = Number(kpis?.current_balance_num) || base;
+        if (base > 0 && curBal > 0) {
+          setActivateUnitPrice((curBal / base).toFixed(4));
+        }
+        if (curve.length > 0) {
+          const lastPt = curve[curve.length - 1];
+          if (typeof lastPt?.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(lastPt.date)) {
+            setActivateDate(lastPt.date.slice(0, 10));
+          }
+          if (typeof lastPt?.trade_num === 'number') {
+            setActivateTradeNum(String(lastPt.trade_num));
+          }
+        }
+      }
+    } catch {
+      // Keep default values if live backend is unreachable
+    } finally {
+      clearTimeout(timer);
+      setActivateLoadingMeta(false);
+    }
+  };
+
+  const handleActivateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activateUser) return;
+    setActivateError('');
+
+    const parsedAmount = Number(activateAmount);
+    const parsedUnitPrice = Number(activateUnitPrice);
+    const parsedTradeNum = Math.max(0, Math.floor(Number(activateTradeNum) || 0));
+
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setActivateError('Enter a valid initial investment amount greater than 0.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(activateDate)) {
+      setActivateError('Enter a valid start date (YYYY-MM-DD).');
+      return;
+    }
+    if (!Number.isFinite(parsedUnitPrice) || parsedUnitPrice <= 0) {
+      setActivateError('Enter a valid entry unit price greater than 0.');
+      return;
+    }
+
+    setActivating(true);
+    try {
+      const { error: reqErr } = await supabase.from('capital_requests').insert({
+        user_id: activateUser.id,
+        user_email: activateUser.email,
+        request_type: 'deposit',
+        amount: Math.round(parsedAmount * 100) / 100,
+        replay_date: activateDate,
+        unit_price: Number(parsedUnitPrice.toFixed(8)),
+        after_trade_num: parsedTradeNum,
+        status: 'approved',
+        is_initial: true,
+        admin_note: 'Activated as Investor from User Management',
+      });
+
+      if (reqErr) {
+        setActivateError(`Failed to create approved deposit: ${reqErr.message}`);
+        return;
+      }
+
+      await supabase
+        .from('profiles')
+        .update({ capital: Math.round(parsedAmount * 100) / 100 })
+        .eq('id', activateUser.id);
+
+      const { data: checkProfile } = await supabase
+        .from('profiles')
+        .select('client_type')
+        .eq('id', activateUser.id)
+        .single();
+
+      const targetName = getDisplayName(activateUser);
+      setActivateUser(null);
+      await fetchUsers();
+
+      if (checkProfile?.client_type === 'investor') {
+        setInfoMsg(
+          `${targetName} is now an Active Investor with $${parsedAmount.toLocaleString('en-US', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })} initial capital.`
+        );
+      } else {
+        setErrorMsg(
+          `Approved deposit recorded for ${targetName}, but client_type did not auto-switch to investor. Verify trg_auto_promote_viewer_to_investor is installed in Supabase.`
+        );
+      }
+    } finally {
+      setActivating(false);
+    }
+  };
+
   const formatDisplayId = (user: ProfileUser) => {
     const prefix = user.role === 'admin' ? 'ADM' : 'CL';
     return `${prefix}-${user.id.slice(0, 4).toUpperCase()}`;
@@ -123,11 +293,11 @@ export default function AdminManagementPage() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
           <div className="text-xs text-slate-500">Admin Console / User Management</div>
-          <h1 className="mt-1 text-3xl font-normal text-[#0F766E] font-semibold tracking-tight">
+          <h1 className="mt-1 text-3xl text-[#0F766E] font-semibold tracking-tight">
             System Entities &amp; Capital Allocation
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage administrative access, adjust client capital deposits, or click any client row to mark them as left.
+            Manage administrative access, promote Viewers to Investors, adjust client capital deposits, or remove clients.
           </p>
         </div>
 
@@ -140,6 +310,21 @@ export default function AdminManagementPage() {
           {loading ? 'Syncing...' : 'Refresh Users'}
         </button>
       </div>
+
+      {tierMigrationMissing && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          Client tier columns (<code className="font-mono">client_type</code>, <code className="font-mono">initial_capital</code>) are not yet present in <code className="font-mono">public.profiles</code>. Run the Supabase migration SQL to enable <strong>Viewer / Investor</strong> badges and <strong>Activate Investor</strong>.
+        </div>
+      )}
+
+      {infoMsg && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
+          <span>{infoMsg}</span>
+          <button type="button" onClick={() => setInfoMsg('')} className="font-bold opacity-70 hover:opacity-100">
+            ✕
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-lg border border-slate-300 bg-rose-50 px-4 py-3 text-xs text-slate-800">
@@ -214,6 +399,7 @@ export default function AdminManagementPage() {
                 <th className="py-4 px-6">Name</th>
                 <th className="py-4 px-6">Email Address</th>
                 <th className="py-4 px-6 text-center">Role</th>
+                <th className="py-4 px-6 text-center">Client Tier</th>
                 <th className="py-4 px-6 text-right">Invested Capital</th>
                 <th className="py-4 px-6 text-center">Actions</th>
               </tr>
@@ -221,13 +407,13 @@ export default function AdminManagementPage() {
             <tbody className="divide-y divide-slate-100 text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-8 px-6 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 px-6 text-center text-xs text-slate-500">
                     Loading users from Supabase...
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 px-6 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 px-6 text-center text-xs text-slate-500">
                     No active user profiles found.
                   </td>
                 </tr>
@@ -235,6 +421,7 @@ export default function AdminManagementPage() {
                 users.map((user) => {
                   const isSelected = selectedUserId === user.id;
                   const isClient = user.role !== 'admin';
+                  const isInvestor = user.client_type === 'investor';
 
                   return (
                     <tr
@@ -244,12 +431,8 @@ export default function AdminManagementPage() {
                         setSelectedUserId((prev) => (prev === user.id ? null : user.id));
                         setConfirmDeleteId(null);
                       }}
-                      className={`transition ${
-                        isClient ? 'cursor-pointer' : ''
-                      } ${
-                        isSelected
-                          ? 'bg-teal-50/50'
-                          : 'hover:bg-slate-50/70'
+                      className={`transition ${isClient ? 'cursor-pointer' : ''} ${
+                        isSelected ? 'bg-teal-50/50' : 'hover:bg-slate-50/70'
                       }`}
                     >
                       <td
@@ -272,6 +455,25 @@ export default function AdminManagementPage() {
                         >
                           {user.role}
                         </span>
+                      </td>
+
+                      {/* Client Tier Badge */}
+                      <td className="py-4 px-6 text-center">
+                        {!isClient ? (
+                          <span className="text-slate-400 text-xs">N/A</span>
+                        ) : tierMigrationMissing ? (
+                          <span className="text-slate-400 text-[11px]">—</span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                              isInvestor
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {isInvestor ? 'Investor' : 'Viewer'}
+                          </span>
+                        )}
                       </td>
 
                       {/* Editable Capital Column */}
@@ -298,7 +500,10 @@ export default function AdminManagementPage() {
                           </div>
                         ) : (
                           <span className="font-extrabold text-slate-900">
-                            ${(user.capital ?? 0).toLocaleString()}
+                            ${(isInvestor && (user.initial_capital ?? 0) > 0
+                              ? user.initial_capital ?? 0
+                              : user.capital ?? 0
+                            ).toLocaleString()}
                           </span>
                         )}
                       </td>
@@ -349,7 +554,19 @@ export default function AdminManagementPage() {
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex items-center justify-center gap-3">
+                              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                                {!tierMigrationMissing && !isInvestor && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => openActivateModal(e, user)}
+                                      className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition"
+                                    >
+                                      Activate Investor
+                                    </button>
+                                    <span className="text-slate-300">|</span>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   onClick={(e) => startEditing(e, user)}
@@ -381,6 +598,132 @@ export default function AdminManagementPage() {
           </table>
         </div>
       </div>
+
+      {/* Activate Investor Modal */}
+      {activateUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!activating) setActivateUser(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#080E1A] px-6 py-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-white">Activate Investor Account</h2>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  {getDisplayName(activateUser)} ({activateUser.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => setActivateUser(null)}
+                className="text-slate-400 hover:text-white font-bold text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleActivateSubmit} className="p-6 space-y-4">
+              {activateLoadingMeta && (
+                <p className="text-[11px] text-teal-700 bg-teal-50 border border-teal-200 rounded-md px-3 py-1.5">
+                  Pulling latest strategy date &amp; unit price...
+                </p>
+              )}
+
+              {activateError && (
+                <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {activateError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Initial Investment Amount (USD)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  required
+                  value={activateAmount}
+                  onChange={(e) => setActivateAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Start Date (UTC)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={activateDate}
+                    onChange={(e) => setActivateDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Entry Unit Price
+                  </label>
+                  <input
+                    type="number"
+                    min="0.0001"
+                    step="any"
+                    required
+                    value={activateUnitPrice}
+                    onChange={(e) => setActivateUnitPrice(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  After Trade # (strategy baseline index)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={activateTradeNum}
+                  onChange={(e) => setActivateTradeNum(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Submitting inserts an <strong>approved</strong> initial deposit into <code className="font-mono">capital_requests</code> (<code className="font-mono">is_initial = true</code>), triggering automatic promotion from <strong>Viewer</strong> to <strong>Investor</strong>.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={activating}
+                  onClick={() => setActivateUser(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={activating}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {activating ? 'Activating...' : 'Approve & Activate Investor'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
