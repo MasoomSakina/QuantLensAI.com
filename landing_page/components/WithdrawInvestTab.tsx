@@ -189,7 +189,7 @@ export default function WithdrawInvestTab({
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [pendingAction, setPendingAction] = useState<'withdraw_20' | 'withdraw_all' | null>(null);
   const [showAllModal, setShowAllModal] = useState(false);
-  const [feedFilter, setFeedFilter] = useState<'all' | 'capital' | 'trades'>('all');
+  const [feedFilter, setFeedFilter] = useState<'all' | 'deposits' | 'withdrawals'>('all');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const fetchRequests = useCallback(
@@ -395,14 +395,13 @@ export default function WithdrawInvestTab({
     replayDate && ledgerSummary.latestApprovedDate && replayDate < ledgerSummary.latestApprovedDate
   );
 
-  // Chronological merge of live equityCurve + approved transactions for chart & trade feed
-  const { chartPoints, tradeEvents } = useMemo(() => {
+  // Chronological merge of live equityCurve + approved transactions for chart only
+  const chartPoints = useMemo(() => {
     const points: { date: string; value: number; tradeNum: number }[] = [];
-    const trades: DisplayFeedItem[] = [];
 
     if (equityCurve.length === 0) {
       points.push({ date: activeDate, value: ledgerSummary.currentValue, tradeNum: 0 });
-      return { chartPoints: points, tradeEvents: trades };
+      return points;
     }
 
     let runningUnits = safeBase;
@@ -426,20 +425,6 @@ export default function WithdrawInvestTab({
       while (txIdx < approvedTxs.length && approvedTxs[txIdx].afterTradeNum < pt.trade_num) {
         applyTx(approvedTxs[txIdx]);
         txIdx++;
-      }
-
-      if (pt.trade_num > 0 && runningUnits > 1e-6 && pt.pnl !== 0) {
-        const scaledPnl = (pt.pnl / safeBase) * runningUnits;
-        const positive = scaledPnl >= 0;
-        trades.push({
-          id: `tr-${pt.trade_num}`,
-          category: positive ? 'profit' : 'loss',
-          label: positive ? 'Profit Credited' : 'Trade Drawdown',
-          date: pt.date || activeDate,
-          amount: Math.abs(scaledPnl),
-          isPositive: positive,
-          sortKey: pt.trade_num * 1000,
-        });
       }
 
       while (txIdx < approvedTxs.length && approvedTxs[txIdx].afterTradeNum === pt.trade_num) {
@@ -467,10 +452,10 @@ export default function WithdrawInvestTab({
       }
     }
 
-    return { chartPoints: points, tradeEvents: trades };
+    return points;
   }, [approvedTxs, equityCurve, safeBase, activeDate, ledgerSummary.currentValue, unitPrice]);
 
-  // Combined recent transactions feed (approved capital events + trade profits/losses)
+  // Recent transactions feed: capital transactions only (deposits & withdrawals, no trade P/L)
   const combinedFeed = useMemo<DisplayFeedItem[]>(() => {
     const capitalItems: DisplayFeedItem[] = ledgerSummary.settledEvents.map((ev, idx) => ({
       id: ev.id,
@@ -481,20 +466,17 @@ export default function WithdrawInvestTab({
       isPositive: ev.type === 'deposit',
       sortKey: ev.afterTradeNum * 1000 + 100 + idx,
     }));
-    return [...capitalItems, ...tradeEvents].sort((a, b) => b.sortKey - a.sortKey);
-  }, [ledgerSummary.settledEvents, tradeEvents]);
+    return capitalItems.sort((a, b) => b.sortKey - a.sortKey);
+  }, [ledgerSummary.settledEvents]);
 
   const filteredModalFeed = useMemo(() => {
-    if (feedFilter === 'capital') {
-      return combinedFeed.filter(
-        (item) =>
-          item.category === 'deposit' ||
-          item.category === 'withdraw_20' ||
-          item.category === 'withdraw_all'
-      );
+    if (feedFilter === 'deposits') {
+      return combinedFeed.filter((item) => item.category === 'deposit');
     }
-    if (feedFilter === 'trades') {
-      return combinedFeed.filter((item) => item.category === 'profit' || item.category === 'loss');
+    if (feedFilter === 'withdrawals') {
+      return combinedFeed.filter(
+        (item) => item.category === 'withdraw_20' || item.category === 'withdraw_all'
+      );
     }
     return combinedFeed;
   }, [combinedFeed, feedFilter]);
@@ -1394,7 +1376,7 @@ export default function WithdrawInvestTab({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">All Capital &amp; Profit Transactions</h3>
+                <h3 className="text-base font-bold text-slate-900">All Capital Transactions</h3>
                 <p className="text-xs text-slate-500">{filteredModalFeed.length} entries shown</p>
               </div>
               <button
@@ -1407,7 +1389,7 @@ export default function WithdrawInvestTab({
             </div>
 
             <div className="px-6 py-3 border-b border-slate-100 bg-slate-50 flex items-center gap-2">
-              {(['all', 'capital', 'trades'] as const).map((tab) => (
+              {(['all', 'deposits', 'withdrawals'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -1418,7 +1400,7 @@ export default function WithdrawInvestTab({
                       : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  {tab === 'all' ? 'All Entries' : tab === 'capital' ? 'Approved Deposits & Withdrawals' : 'Trade Profits / Losses'}
+                  {tab === 'all' ? 'All Capital' : tab === 'deposits' ? 'Deposits' : 'Withdrawals'}
                 </button>
               ))}
             </div>
