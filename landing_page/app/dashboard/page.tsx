@@ -913,6 +913,7 @@ export default function UnifiedClientPortal() {
         {/* ========================================================================= */}
         {activeTab === 'capital' && (
           <WithdrawInvestTab
+            userId={userId}
             userEmail={userEmail}
             replayDate={(portfolioData as unknown as { date?: string } | null)?.date || null}
             replayDisplayDate={(portfolioData as unknown as { display_date?: string } | null)?.display_date || null}

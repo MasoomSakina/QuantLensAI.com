@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useMemo, useId } from 'react';
+import { useState, useEffect, useMemo, useId, useCallback } from 'react';
+import { createClient } from '@/lib/supabaseClient';
 
 export interface CapitalEquityPoint {
   trade_num: number;
@@ -11,30 +12,37 @@ export interface CapitalEquityPoint {
   roi_pct?: number;
 }
 
-type TxType = 'initial' | 'deposit' | 'withdraw_20' | 'withdraw_all';
+type RequestType = 'deposit' | 'withdraw_20' | 'withdraw_all';
+type RequestStatus = 'pending' | 'approved' | 'rejected';
 
-interface CapitalTransaction {
+interface CapitalRequestRow {
   id: string;
-  seq: number;
-  type: TxType;
-  label: string;
-  date: string;
-  amount: number;
-  unitsDelta: number;
-  unitPrice: number;
-  afterTradeNum: number;
+  user_id: string;
+  user_email: string;
+  request_type: RequestType;
+  amount: number | string;
+  replay_date: string;
+  unit_price: number | string;
+  after_trade_num: number;
+  status: RequestStatus;
+  settled_date: string | null;
+  settled_unit_price: number | string | null;
+  settled_after_trade_num: number | null;
+  settled_amount: number | string | null;
+  admin_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
 }
 
-interface CapitalLedgerState {
-  version: 1;
-  initialDeposit: number;
-  totalDeposited: number;
-  totalWithdrawn: number;
-  units: number;
-  positionStartDate: string;
-  cycleAnchorDate: string; // Starts at positionStartDate; resets on each 20% withdrawal
-  nextSeq: number;
-  transactions: CapitalTransaction[];
+interface NormalizedApprovedTx {
+  id: string;
+  type: RequestType;
+  label: string;
+  date: string;
+  requestedAmount: number;
+  effectiveUnitPrice: number;
+  afterTradeNum: number;
+  createdMs: number;
 }
 
 interface DisplayFeedItem {
@@ -48,9 +56,10 @@ interface DisplayFeedItem {
 }
 
 interface WithdrawInvestTabProps {
+  userId: string;
   userEmail: string;
   replayDate: string | null;
-  replayDisplayDate: string | null;
+  replayDisplayDate?: string | null;
   strategyStartDate: string | null;
   basePrincipal: number;
   strategyBalance: number;
@@ -86,7 +95,7 @@ function formatCompactAxis(val: number): string {
 
 function formatDisplayDate(iso: string | null): string {
   if (!iso) return '—';
-  const dt = new Date(`${iso}T00:00:00Z`);
+  const dt = new Date(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
   if (Number.isNaN(dt.getTime())) return iso;
   return dt.toLocaleDateString('en-US', {
     month: 'short',
@@ -94,6 +103,12 @@ function formatDisplayDate(iso: string | null): string {
     year: 'numeric',
     timeZone: 'UTC',
   });
+}
+
+function formatUtcTimestamp(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return `${dt.toISOString().slice(0, 10)} ${dt.toISOString().slice(11, 16)} UTC`;
 }
 
 function formatAxisDate(iso: string | null): string {
@@ -128,45 +143,33 @@ function daysBetweenUTC(startIso: string, endIso: string): number {
   return Math.round((e - s) / 86400000);
 }
 
-function buildDefaultState(startIso: string, initialCapital: number): CapitalLedgerState {
-  const safeCap = initialCapital > 0 ? initialCapital : 100000;
-  return {
-    version: 1,
-    initialDeposit: safeCap,
-    totalDeposited: safeCap,
-    totalWithdrawn: 0,
-    units: safeCap,
-    positionStartDate: startIso,
-    cycleAnchorDate: startIso,
-    nextSeq: 1,
-    transactions: [
-      {
-        id: 'init-0',
-        seq: 0,
-        type: 'initial',
-        label: 'Initial Investment',
-        date: startIso,
-        amount: safeCap,
-        unitsDelta: safeCap,
-        unitPrice: 1,
-        afterTradeNum: 0,
-      },
-    ],
-  };
+function requestTypeLabel(t: RequestType): string {
+  if (t === 'deposit') return 'Add Investment';
+  if (t === 'withdraw_20') return '20% Withdrawal';
+  return 'Full Withdrawal';
+}
+
+function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42P01' ||
+    err.code === 'PGRST205' ||
+    /capital_requests.*schema cache|relation.*capital_requests.*does not exist/i.test(err.message || '')
+  );
 }
 
 export default function WithdrawInvestTab({
+  userId,
   userEmail,
   replayDate,
-  replayDisplayDate,
   strategyStartDate,
   basePrincipal,
   strategyBalance,
   equityCurve,
   isSynced,
 }: WithdrawInvestTabProps) {
+  const supabase = useMemo(() => createClient(), []);
   const gradientId = useId();
-  const storageKey = `ql_capital_ledger_v1_${(userEmail || 'demo').trim().toLowerCase()}`;
 
   const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
   const unitPrice = strategyBalance > 0 ? strategyBalance / safeBase : 1;
@@ -176,94 +179,252 @@ export default function WithdrawInvestTab({
     strategyStartDate || equityCurve[0]?.date || replayDate || '2018-01-03';
   const activeDate = replayDate || effectiveStart;
 
-  const [ledger, setLedger] = useState<CapitalLedgerState | null>(null);
+  const [requests, setRequests] = useState<CapitalRequestRow[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState<boolean>(true);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [cancelingId, setCancelingId] = useState<string | null>(null);
+  const [tableMissing, setTableMissing] = useState<boolean>(false);
+
   const [depositInput, setDepositInput] = useState('');
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const [pendingAction, setPendingAction] = useState<'withdraw_20' | 'withdraw_all' | null>(null);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [showAllModal, setShowAllModal] = useState(false);
   const [feedFilter, setFeedFilter] = useState<'all' | 'capital' | 'trades'>('all');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  // Load saved demo ledger from localStorage (or seed cleanly on first visit)
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as CapitalLedgerState;
-        if (parsed && parsed.version === 1 && Array.isArray(parsed.transactions)) {
-          setLedger(parsed);
+  const fetchRequests = useCallback(
+    async (silent = false) => {
+      if (!userId) return;
+      if (!silent) setLoadingRequests(true);
+      try {
+        const { data, error } = await supabase
+          .from('capital_requests')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+
+        if (error) {
+          if (isMissingTableError(error)) {
+            setTableMissing(true);
+          } else if (!silent) {
+            setNotice({ kind: 'error', text: `Failed to sync requests: ${error.message}` });
+          }
           return;
         }
+        setTableMissing(false);
+        setRequests((data as CapitalRequestRow[]) || []);
+      } finally {
+        if (!silent) setLoadingRequests(false);
       }
-    } catch {
-      // Ignore corrupt storage and initialize cleanly
-    }
-    setLedger(buildDefaultState(effectiveStart, safeBase));
-  }, [storageKey, effectiveStart, safeBase]);
+    },
+    [supabase, userId]
+  );
 
-  // Persist updates to localStorage
+  // Initial load + quiet 10s poll while tab is visible so admin approvals reflect automatically
   useEffect(() => {
-    if (!ledger) return;
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(ledger));
-    } catch {
-      // Non-fatal if storage quota is restricted
+    if (!userId) return;
+    fetchRequests(false);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchRequests(true);
+      }
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [userId, fetchRequests]);
+
+  // Build normalized approved transactions strictly sorted chronologically
+  const approvedTxs = useMemo<NormalizedApprovedTx[]>(() => {
+    return requests
+      .filter((r) => r.status === 'approved')
+      .map((r) => {
+        const up = Number(r.settled_unit_price ?? r.unit_price);
+        const amt = Number(r.settled_amount ?? r.amount);
+        return {
+          id: r.id,
+          type: r.request_type,
+          label:
+            r.request_type === 'deposit'
+              ? 'Investment Added'
+              : r.request_type === 'withdraw_20'
+                ? '20% Withdrawal'
+                : 'Full Withdrawal',
+          date: r.settled_date || r.replay_date,
+          requestedAmount: Number.isFinite(amt) && amt > 0 ? amt : 0,
+          effectiveUnitPrice: Number.isFinite(up) && up > 0 ? up : 1,
+          afterTradeNum: r.settled_after_trade_num ?? r.after_trade_num ?? 0,
+          createdMs: Date.parse(r.created_at) || 0,
+        };
+      })
+      .sort((a, b) => a.afterTradeNum - b.afterTradeNum || a.createdMs - b.createdMs);
+  }, [requests]);
+
+  // Replay approved transactions against initial principal to derive exact live balance & feed
+  const ledgerSummary = useMemo(() => {
+    let units = safeBase; // Initial deployment at unit price 1.0
+    let totalDeposited = safeBase;
+    let totalWithdrawn = 0;
+    let positionStartDate = effectiveStart;
+    let cycleAnchorDate = effectiveStart;
+    let latestApprovedDate = '';
+    const settledEvents: {
+      id: string;
+      type: RequestType;
+      label: string;
+      date: string;
+      amount: number;
+      afterTradeNum: number;
+      createdMs: number;
+    }[] = [
+      {
+        id: 'init-0',
+        type: 'deposit',
+        label: 'Initial Investment',
+        date: effectiveStart,
+        amount: safeBase,
+        afterTradeNum: 0,
+        createdMs: 0,
+      },
+    ];
+
+    for (const tx of approvedTxs) {
+      if (tx.date > latestApprovedDate) latestApprovedDate = tx.date;
+
+      if (tx.type === 'deposit') {
+        const wasEmpty = units <= 1e-6;
+        const delta = tx.requestedAmount / tx.effectiveUnitPrice;
+        units += delta;
+        totalDeposited = Math.round((totalDeposited + tx.requestedAmount) * 100) / 100;
+        if (wasEmpty) {
+          positionStartDate = tx.date;
+          cycleAnchorDate = tx.date;
+        }
+        settledEvents.push({
+          id: tx.id,
+          type: tx.type,
+          label: wasEmpty ? 'New Investment Cycle' : 'Investment Added',
+          date: tx.date,
+          amount: tx.requestedAmount,
+          afterTradeNum: tx.afterTradeNum,
+          createdMs: tx.createdMs,
+        });
+      } else if (tx.type === 'withdraw_20') {
+        const availVal = units * tx.effectiveUnitPrice;
+        const payout = Math.round(Math.min(tx.requestedAmount, availVal) * 100) / 100;
+        const delta = payout / tx.effectiveUnitPrice;
+        units = Math.max(0, units - delta);
+        totalWithdrawn = Math.round((totalWithdrawn + payout) * 100) / 100;
+        cycleAnchorDate = tx.date;
+        settledEvents.push({
+          id: tx.id,
+          type: tx.type,
+          label: '20% Withdrawal',
+          date: tx.date,
+          amount: payout,
+          afterTradeNum: tx.afterTradeNum,
+          createdMs: tx.createdMs,
+        });
+      } else if (tx.type === 'withdraw_all') {
+        const payout = Math.round(Math.max(0, units * tx.effectiveUnitPrice) * 100) / 100;
+        units = 0;
+        totalWithdrawn = Math.round((totalWithdrawn + payout) * 100) / 100;
+        settledEvents.push({
+          id: tx.id,
+          type: tx.type,
+          label: 'Full Withdrawal',
+          date: tx.date,
+          amount: payout,
+          afterTradeNum: tx.afterTradeNum,
+          createdMs: tx.createdMs,
+        });
+      }
     }
-  }, [ledger, storageKey]);
 
-  const activeLedger = ledger ?? buildDefaultState(effectiveStart, safeBase);
+    const hasActivePosition = units > 1e-6;
+    const currentValue = hasActivePosition ? Math.max(0, units * unitPrice) : 0;
+    const totalProfit = currentValue + totalWithdrawn - totalDeposited;
+    const profitPct = totalDeposited > 0 ? (totalProfit / totalDeposited) * 100 : 0;
+    const addedCapital = Math.max(0, totalDeposited - safeBase);
 
-  const hasActivePosition = activeLedger.units > 1e-6;
-  const currentValue = hasActivePosition ? Math.max(0, activeLedger.units * unitPrice) : 0;
-  const totalProfit = currentValue + activeLedger.totalWithdrawn - activeLedger.totalDeposited;
-  const profitPct =
-    activeLedger.totalDeposited > 0 ? (totalProfit / activeLedger.totalDeposited) * 100 : 0;
-  const addedCapital = Math.max(0, activeLedger.totalDeposited - activeLedger.initialDeposit);
+    return {
+      units,
+      totalDeposited,
+      totalWithdrawn,
+      addedCapital,
+      hasActivePosition,
+      currentValue,
+      totalProfit,
+      profitPct,
+      positionStartDate,
+      cycleAnchorDate,
+      latestApprovedDate,
+      settledEvents,
+    };
+  }, [approvedTxs, safeBase, effectiveStart, unitPrice]);
 
-  // 12-Month Holding Policy Calculation (synced to live replay clock)
-  const unlockDate = addMonthsUTC(activeLedger.cycleAnchorDate, 12);
-  const totalCycleDays = Math.max(1, daysBetweenUTC(activeLedger.cycleAnchorDate, unlockDate));
-  const elapsedDays = Math.max(0, daysBetweenUTC(activeLedger.cycleAnchorDate, activeDate));
-  const totalPositionDays = Math.max(0, daysBetweenUTC(activeLedger.positionStartDate, activeDate));
+  // Pending request metrics
+  const pendingDeposits = useMemo(
+    () => requests.filter((r) => r.status === 'pending' && r.request_type === 'deposit'),
+    [requests]
+  );
+  const totalPendingDeposits = useMemo(
+    () => pendingDeposits.reduce((acc, r) => acc + (Number(r.amount) || 0), 0),
+    [pendingDeposits]
+  );
+  const pendingWithdrawal = useMemo(
+    () =>
+      requests.find(
+        (r) =>
+          r.status === 'pending' &&
+          (r.request_type === 'withdraw_20' || r.request_type === 'withdraw_all')
+      ) || null,
+    [requests]
+  );
+
+  // 12-Month Holding Policy Calculation (synced to active replay date)
+  const unlockDate = addMonthsUTC(ledgerSummary.cycleAnchorDate, 12);
+  const totalCycleDays = Math.max(1, daysBetweenUTC(ledgerSummary.cycleAnchorDate, unlockDate));
+  const elapsedDays = Math.max(0, daysBetweenUTC(ledgerSummary.cycleAnchorDate, activeDate));
+  const totalPositionDays = Math.max(0, daysBetweenUTC(ledgerSummary.positionStartDate, activeDate));
   const elapsedMonths = Math.floor(totalPositionDays / 30.4375);
   const cycleMonthsElapsed = Math.min(12, Math.floor(elapsedDays / 30.4375));
   const daysRemaining = Math.max(0, daysBetweenUTC(activeDate, unlockDate));
   const lockProgressPct = Math.min(100, Math.max(0, (elapsedDays / totalCycleDays) * 100));
-  const isWithdrawalEligible = hasActivePosition && activeDate >= unlockDate;
-  const partialWithdrawAmount = Math.round(currentValue * 0.2 * 100) / 100;
+  const isWithdrawalEligible = ledgerSummary.hasActivePosition && activeDate >= unlockDate;
+  const partialWithdrawAmount = Math.round(ledgerSummary.currentValue * 0.2 * 100) / 100;
+  const isClockRewound = Boolean(
+    replayDate && ledgerSummary.latestApprovedDate && replayDate < ledgerSummary.latestApprovedDate
+  );
 
-  // Detect if Admin Engine was rewound earlier than the latest user transaction
-  const latestTxDate = useMemo(() => {
-    let maxD = '';
-    for (const tx of activeLedger.transactions) {
-      if (tx.date > maxD) maxD = tx.date;
-    }
-    return maxD;
-  }, [activeLedger.transactions]);
-  const isClockRewound = Boolean(replayDate && latestTxDate && replayDate < latestTxDate);
-
-  // Chronological merge of live equityCurve + user capital transactions for exact chart & trade feed
+  // Chronological merge of live equityCurve + approved transactions for chart & trade feed
   const { chartPoints, tradeEvents } = useMemo(() => {
-    const sortedTxs = [...activeLedger.transactions].sort(
-      (a, b) => a.afterTradeNum - b.afterTradeNum || a.seq - b.seq
-    );
     const points: { date: string; value: number; tradeNum: number }[] = [];
     const trades: DisplayFeedItem[] = [];
 
     if (equityCurve.length === 0) {
-      points.push({ date: activeDate, value: currentValue, tradeNum: 0 });
+      points.push({ date: activeDate, value: ledgerSummary.currentValue, tradeNum: 0 });
       return { chartPoints: points, tradeEvents: trades };
     }
 
-    let runningUnits = 0;
+    let runningUnits = safeBase;
     let txIdx = 0;
+
+    const applyTx = (tx: NormalizedApprovedTx) => {
+      if (tx.type === 'deposit') {
+        runningUnits += tx.requestedAmount / tx.effectiveUnitPrice;
+      } else if (tx.type === 'withdraw_20') {
+        const availVal = runningUnits * tx.effectiveUnitPrice;
+        const payout = Math.min(tx.requestedAmount, availVal);
+        runningUnits = Math.max(0, runningUnits - payout / tx.effectiveUnitPrice);
+      } else if (tx.type === 'withdraw_all') {
+        runningUnits = 0;
+      }
+    };
 
     for (const pt of equityCurve) {
       const up = pt.balance > 0 ? pt.balance / safeBase : 1;
 
-      while (txIdx < sortedTxs.length && sortedTxs[txIdx].afterTradeNum < pt.trade_num) {
-        runningUnits = Math.max(0, runningUnits + sortedTxs[txIdx].unitsDelta);
+      while (txIdx < approvedTxs.length && approvedTxs[txIdx].afterTradeNum < pt.trade_num) {
+        applyTx(approvedTxs[txIdx]);
         txIdx++;
       }
 
@@ -281,8 +442,8 @@ export default function WithdrawInvestTab({
         });
       }
 
-      while (txIdx < sortedTxs.length && sortedTxs[txIdx].afterTradeNum === pt.trade_num) {
-        runningUnits = Math.max(0, runningUnits + sortedTxs[txIdx].unitsDelta);
+      while (txIdx < approvedTxs.length && approvedTxs[txIdx].afterTradeNum === pt.trade_num) {
+        applyTx(approvedTxs[txIdx]);
         txIdx++;
       }
 
@@ -293,10 +454,9 @@ export default function WithdrawInvestTab({
       });
     }
 
-    // Apply any transactions recorded beyond the latest curve point
-    if (txIdx < sortedTxs.length) {
-      while (txIdx < sortedTxs.length) {
-        runningUnits = Math.max(0, runningUnits + sortedTxs[txIdx].unitsDelta);
+    if (txIdx < approvedTxs.length) {
+      while (txIdx < approvedTxs.length) {
+        applyTx(approvedTxs[txIdx]);
         txIdx++;
       }
       if (points.length > 0) {
@@ -308,25 +468,21 @@ export default function WithdrawInvestTab({
     }
 
     return { chartPoints: points, tradeEvents: trades };
-  }, [activeLedger.transactions, equityCurve, safeBase, activeDate, currentValue, unitPrice]);
+  }, [approvedTxs, equityCurve, safeBase, activeDate, ledgerSummary.currentValue, unitPrice]);
 
-  // Combined recent transactions feed (sorted newest first)
+  // Combined recent transactions feed (approved capital events + trade profits/losses)
   const combinedFeed = useMemo<DisplayFeedItem[]>(() => {
-    const capitalItems: DisplayFeedItem[] = activeLedger.transactions.map((tx) => {
-      const isPos = tx.type === 'initial' || tx.type === 'deposit';
-      return {
-        id: tx.id,
-        category: tx.type === 'initial' ? 'deposit' : tx.type,
-        label: tx.label,
-        date: tx.date,
-        amount: tx.amount,
-        isPositive: isPos,
-        sortKey: tx.afterTradeNum * 1000 + 100 + tx.seq,
-      };
-    });
-
+    const capitalItems: DisplayFeedItem[] = ledgerSummary.settledEvents.map((ev, idx) => ({
+      id: ev.id,
+      category: ev.type,
+      label: ev.label,
+      date: ev.date,
+      amount: ev.amount,
+      isPositive: ev.type === 'deposit',
+      sortKey: ev.afterTradeNum * 1000 + 100 + idx,
+    }));
     return [...capitalItems, ...tradeEvents].sort((a, b) => b.sortKey - a.sortKey);
-  }, [activeLedger.transactions, tradeEvents]);
+  }, [ledgerSummary.settledEvents, tradeEvents]);
 
   const filteredModalFeed = useMemo(() => {
     if (feedFilter === 'capital') {
@@ -406,116 +562,108 @@ export default function WithdrawInvestTab({
         ? chartGeom.mapped[chartGeom.mapped.length - 1]
         : null;
 
-  // Actions
-  const handleAddInvestment = () => {
-    if (!isSynced) return;
-    const cleaned = Number(depositInput.replace(/[^0-9.]/g, ''));
-    if (!Number.isFinite(cleaned) || cleaned <= 0) {
-      setNotice({ kind: 'error', text: 'Please enter a valid deposit amount greater than $0.' });
-      return;
+  // Submit request to Supabase (pending admin approval)
+  const submitRequest = async (type: RequestType, amount: number) => {
+    if (!userId) {
+      setNotice({ kind: 'error', text: 'Your session is still loading. Please try again in a moment.' });
+      return false;
+    }
+    if (!isSynced) {
+      setNotice({ kind: 'error', text: 'Waiting for live strategy pricing before submitting.' });
+      return false;
     }
 
-    const amount = Math.round(cleaned * 100) / 100;
-    const unitsAdded = amount / unitPrice;
-    const wasEmpty = activeLedger.units <= 1e-6;
-    const tx: CapitalTransaction = {
-      id: `dep-${Date.now()}`,
-      seq: activeLedger.nextSeq,
-      type: 'deposit',
-      label: wasEmpty ? 'New Investment Cycle' : 'Investment Added',
-      date: activeDate,
-      amount,
-      unitsDelta: unitsAdded,
-      unitPrice,
-      afterTradeNum: latestTradeNum,
-    };
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      const { error } = await supabase.from('capital_requests').insert({
+        user_id: userId,
+        user_email: userEmail || 'client@quantlensai.com',
+        request_type: type,
+        amount: Math.round(amount * 100) / 100,
+        replay_date: activeDate,
+        unit_price: Number(unitPrice.toFixed(8)),
+        after_trade_num: latestTradeNum,
+        status: 'pending',
+      });
 
-    setLedger({
-      ...activeLedger,
-      totalDeposited: Math.round((activeLedger.totalDeposited + amount) * 100) / 100,
-      units: activeLedger.units + unitsAdded,
-      positionStartDate: wasEmpty ? activeDate : activeLedger.positionStartDate,
-      cycleAnchorDate: wasEmpty ? activeDate : activeLedger.cycleAnchorDate,
-      nextSeq: activeLedger.nextSeq + 1,
-      transactions: [...activeLedger.transactions, tx],
-    });
-    setDepositInput('');
-    setPendingAction(null);
-    setNotice({
-      kind: 'success',
-      text: `${formatCurrency(amount)} added on ${formatDisplayDate(activeDate)}. Your new capital starts compounding immediately.`,
-    });
+      if (error) {
+        if (isMissingTableError(error)) {
+          setTableMissing(true);
+          setNotice({
+            kind: 'error',
+            text: "Supabase table 'capital_requests' is not created yet. Run the SQL migration first.",
+          });
+        } else if (error.code === '23505') {
+          setNotice({
+            kind: 'error',
+            text: 'You already have a pending withdrawal request awaiting admin approval.',
+          });
+        } else {
+          setNotice({ kind: 'error', text: `Could not submit request: ${error.message}` });
+        }
+        return false;
+      }
+
+      await fetchRequests(true);
+      return true;
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const confirmWithdraw20 = () => {
-    if (!isSynced || !isWithdrawalEligible || partialWithdrawAmount <= 0) return;
-    const unitsSold = Math.min(activeLedger.units, partialWithdrawAmount / unitPrice);
-    const tx: CapitalTransaction = {
-      id: `w20-${Date.now()}`,
-      seq: activeLedger.nextSeq,
-      type: 'withdraw_20',
-      label: '20% Withdrawal',
-      date: activeDate,
-      amount: partialWithdrawAmount,
-      unitsDelta: -unitsSold,
-      unitPrice,
-      afterTradeNum: latestTradeNum,
-    };
-
-    setLedger({
-      ...activeLedger,
-      totalWithdrawn: Math.round((activeLedger.totalWithdrawn + partialWithdrawAmount) * 100) / 100,
-      units: Math.max(0, activeLedger.units - unitsSold),
-      cycleAnchorDate: activeDate, // New 12-month cycle for next partial 20% withdrawal
-      nextSeq: activeLedger.nextSeq + 1,
-      transactions: [...activeLedger.transactions, tx],
-    });
-    setPendingAction(null);
-    setNotice({
-      kind: 'success',
-      text: `20% withdrawal of ${formatCurrency(partialWithdrawAmount)} processed. Your remaining 80% continues compounding; next withdrawal unlocks on ${formatDisplayDate(addMonthsUTC(activeDate, 12))}.`,
-    });
+  const handleRequestDeposit = async () => {
+    const cleaned = Number(depositInput.replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(cleaned) || cleaned <= 0) {
+      setNotice({ kind: 'error', text: 'Please enter a valid investment amount greater than $0.' });
+      return;
+    }
+    const ok = await submitRequest('deposit', cleaned);
+    if (ok) {
+      setDepositInput('');
+      setPendingAction(null);
+      setNotice({
+        kind: 'success',
+        text: `Investment request of ${formatCurrency(cleaned)} submitted to the Admin Approval Queue. It will be added to your balance once approved.`,
+      });
+    }
   };
 
-  const confirmWithdrawAll = () => {
-    if (!isSynced || !isWithdrawalEligible || currentValue <= 0) return;
-    const payout = Math.round(currentValue * 100) / 100;
-    const tx: CapitalTransaction = {
-      id: `wall-${Date.now()}`,
-      seq: activeLedger.nextSeq,
-      type: 'withdraw_all',
-      label: 'Full Withdrawal',
-      date: activeDate,
-      amount: payout,
-      unitsDelta: -activeLedger.units,
-      unitPrice,
-      afterTradeNum: latestTradeNum,
-    };
+  const handleConfirmWithdrawal = async (type: 'withdraw_20' | 'withdraw_all') => {
+    if (!isWithdrawalEligible || pendingWithdrawal) return;
+    const amt = type === 'withdraw_20' ? partialWithdrawAmount : Math.round(ledgerSummary.currentValue * 100) / 100;
+    if (amt <= 0) return;
 
-    setLedger({
-      ...activeLedger,
-      totalWithdrawn: Math.round((activeLedger.totalWithdrawn + payout) * 100) / 100,
-      units: 0,
-      nextSeq: activeLedger.nextSeq + 1,
-      transactions: [...activeLedger.transactions, tx],
-    });
-    setPendingAction(null);
-    setNotice({
-      kind: 'success',
-      text: `Full withdrawal of ${formatCurrency(payout)} completed on ${formatDisplayDate(activeDate)}. You can re-invest anytime using Increase Your Investment.`,
-    });
+    const ok = await submitRequest(type, amt);
+    if (ok) {
+      setPendingAction(null);
+      setNotice({
+        kind: 'success',
+        text: `${requestTypeLabel(type)} request of ${formatCurrency(amt)} submitted to the Admin Approval Queue.`,
+      });
+    }
   };
 
-  const handleResetDemo = () => {
-    const fresh = buildDefaultState(effectiveStart, safeBase);
-    setLedger(fresh);
-    setPendingAction(null);
-    setShowResetConfirm(false);
-    setDepositInput('');
-    setNotice({
-      kind: 'success',
-      text: `Demo capital ledger reset to ${formatCurrency(safeBase)} starting ${formatDisplayDate(effectiveStart)}.`,
-    });
+  const handleCancelRequest = async (reqId: string) => {
+    setCancelingId(reqId);
+    setNotice(null);
+    try {
+      const { error } = await supabase
+        .from('capital_requests')
+        .delete()
+        .eq('id', reqId)
+        .eq('user_id', userId)
+        .eq('status', 'pending');
+
+      if (error) {
+        setNotice({ kind: 'error', text: `Failed to cancel request: ${error.message}` });
+        return;
+      }
+      await fetchRequests(true);
+      setNotice({ kind: 'success', text: 'Pending request cancelled.' });
+    } finally {
+      setCancelingId(null);
+    }
   };
 
   const renderTxBadge = (category: DisplayFeedItem['category']) => {
@@ -561,9 +709,31 @@ export default function WithdrawInvestTab({
     }
   };
 
+  const renderStatusPill = (status: RequestStatus) => {
+    if (status === 'approved') {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
+          Approved
+        </span>
+      );
+    }
+    if (status === 'rejected') {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
+          Rejected
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200">
+        Pending Approval
+      </span>
+    );
+  };
+
   return (
     <div className="space-y-6">
-      {/* Intro Subtitle & Reset Control */}
+      {/* Clean Header Bar (Subtitle line removed) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl px-5 py-3.5 shadow-sm">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center shrink-0">
@@ -571,63 +741,32 @@ export default function WithdrawInvestTab({
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
-          <div>
-            <p className="text-sm font-semibold text-slate-900">
-              Manage your investment, increase your capital, or withdraw funds according to policy.
-            </p>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Synced to live replay date{' '}
-              <span className="font-mono font-semibold text-slate-700">
-                {replayDisplayDate || formatDisplayDate(activeDate)}
-              </span>{' '}
-              · Simulated demo ledger (saved locally in this browser)
-            </p>
-          </div>
+          <p className="text-sm font-semibold text-slate-900">
+            Manage your investment, increase your capital, or withdraw funds according to policy.
+          </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
-          {showResetConfirm ? (
-            <>
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 transition"
-              >
-                Confirm Reset
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowResetConfirm(false)}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition"
-              >
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowResetConfirm(true)}
-              className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 transition"
-            >
-              Reset Demo Capital
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => fetchRequests(false)}
+          disabled={loadingRequests}
+          className="self-start sm:self-auto px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 disabled:opacity-50 transition"
+        >
+          {loadingRequests ? 'Syncing...' : 'Refresh Status'}
+        </button>
       </div>
 
-      {/* Warning if replay engine was rewound past latest transaction */}
+      {/* Missing Supabase Table Notice */}
+      {tableMissing && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-4 py-3 text-xs font-medium">
+          The <code className="font-mono font-bold">capital_requests</code> table is not found in Supabase yet. Run the SQL migration in Supabase SQL Editor and click <strong>Refresh Status</strong>.
+        </div>
+      )}
+
+      {/* Engine Rewound Warning */}
       {isClockRewound && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3 text-xs">
-          <span>
-            The replay clock (<strong className="font-mono">{replayDate}</strong>) is earlier than your latest capital action (<strong className="font-mono">{latestTxDate}</strong>). Reset the demo capital ledger to realign dates.
-          </span>
-          <button
-            type="button"
-            onClick={handleResetDemo}
-            className="px-3 py-1 rounded-md font-bold bg-amber-600 text-white hover:bg-amber-700 transition shrink-0"
-          >
-            Realign Now
-          </button>
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-4 py-3 text-xs">
+          The replay clock (<strong className="font-mono">{replayDate}</strong>) is earlier than your latest approved transaction (<strong className="font-mono">{ledgerSummary.latestApprovedDate}</strong>). Advance the replay clock forward to view aligned dates.
         </div>
       )}
 
@@ -653,7 +792,6 @@ export default function WithdrawInvestTab({
 
       {/* 1. FOUR TOP KPI CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* Initial / Contributed Capital */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex items-start gap-4">
           <div className="w-11 h-11 rounded-xl bg-sky-50 border border-sky-100 text-sky-600 flex items-center justify-center shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -663,21 +801,20 @@ export default function WithdrawInvestTab({
           <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-500">Your Initial Investment</p>
             <p className="text-xl font-extrabold font-mono text-slate-900 mt-1 truncate">
-              {formatCurrency(activeLedger.initialDeposit)}
+              {formatCurrency(safeBase)}
             </p>
             <p className="text-[11px] text-slate-500 mt-1 font-mono">
-              {addedCapital > 0
-                ? `+ ${formatCurrency(addedCapital, 0)} added (${formatCurrency(activeLedger.totalDeposited, 0)} total)`
-                : 'No top-ups added yet'}
+              {ledgerSummary.addedCapital > 0
+                ? `+ ${formatCurrency(ledgerSummary.addedCapital, 0)} added (${formatCurrency(ledgerSummary.totalDeposited, 0)} total)`
+                : 'No approved top-ups yet'}
             </p>
           </div>
         </div>
 
-        {/* Total Profit Earned */}
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex items-start gap-4">
           <div
             className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${
-              totalProfit >= 0
+              ledgerSummary.totalProfit >= 0
                 ? 'bg-emerald-50 border-emerald-100 text-emerald-600'
                 : 'bg-rose-50 border-rose-100 text-rose-600'
             }`}
@@ -690,24 +827,23 @@ export default function WithdrawInvestTab({
             <p className="text-xs font-semibold text-slate-500">Total Profit Earned</p>
             <p
               className={`text-xl font-extrabold font-mono mt-1 truncate ${
-                totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                ledgerSummary.totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
               }`}
             >
-              {totalProfit >= 0 ? '+' : '-'}
-              {formatCurrency(totalProfit)}
+              {ledgerSummary.totalProfit >= 0 ? '+' : '-'}
+              {formatCurrency(ledgerSummary.totalProfit)}
             </p>
             <p
               className={`text-[11px] font-bold font-mono mt-1 ${
-                profitPct >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                ledgerSummary.profitPct >= 0 ? 'text-emerald-600' : 'text-rose-600'
               }`}
             >
-              {profitPct >= 0 ? '+' : ''}
-              {profitPct.toFixed(2)}% lifetime ROI
+              {ledgerSummary.profitPct >= 0 ? '+' : ''}
+              {ledgerSummary.profitPct.toFixed(2)}% lifetime ROI
             </p>
           </div>
         </div>
 
-        {/* Current Investment Value (After Profit) */}
         <div className="bg-sky-50/70 rounded-xl border border-sky-200 p-5 shadow-sm flex items-start gap-4">
           <div className="w-11 h-11 rounded-xl bg-violet-100 border border-violet-200 text-violet-700 flex items-center justify-center shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -717,19 +853,18 @@ export default function WithdrawInvestTab({
           <div className="min-w-0">
             <p className="text-xs font-semibold text-slate-600">Current Investment Value</p>
             <p className="text-xl font-extrabold font-mono text-slate-900 mt-1 truncate">
-              {formatCurrency(currentValue)}
+              {formatCurrency(ledgerSummary.currentValue)}
             </p>
             <p className="text-[11px] text-slate-500 mt-1 font-mono">
-              {activeLedger.totalWithdrawn > 0
-                ? `Withdrawn: ${formatCurrency(activeLedger.totalWithdrawn, 0)}`
-                : hasActivePosition
+              {ledgerSummary.totalWithdrawn > 0
+                ? `Withdrawn: ${formatCurrency(ledgerSummary.totalWithdrawn, 0)}`
+                : ledgerSummary.hasActivePosition
                   ? 'Active & compounding live'
                   : 'Position closed (0% invested)'}
             </p>
           </div>
         </div>
 
-        {/* Investment Period & 12-Month Lock Timer */}
         <div className="bg-amber-50/50 rounded-xl border border-amber-200 p-5 shadow-sm flex items-start gap-4">
           <div className="w-11 h-11 rounded-xl bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -742,7 +877,7 @@ export default function WithdrawInvestTab({
               {elapsedMonths} {elapsedMonths === 1 ? 'Month' : 'Months'}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
-              Started: {formatDisplayDate(activeLedger.positionStartDate)}
+              Started: {formatDisplayDate(ledgerSummary.positionStartDate)}
             </p>
           </div>
         </div>
@@ -753,18 +888,25 @@ export default function WithdrawInvestTab({
         {/* Left: Increase Your Investment */}
         <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between gap-5">
           <div className="space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                </svg>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shrink-0">
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                  </svg>
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">Increase Your Investment</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Request to add capital to grow your proportional share of strategy profits.
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Increase Your Investment</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Add more capital to grow your proportional share of strategy profits.
-                </p>
-              </div>
+              {totalPendingDeposits > 0 && (
+                <span className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 font-mono">
+                  {formatCurrency(totalPendingDeposits, 0)} Pending
+                </span>
+              )}
             </div>
 
             <div>
@@ -787,17 +929,17 @@ export default function WithdrawInvestTab({
                     placeholder="e.g. 5000"
                     value={depositInput}
                     onChange={(e) => setDepositInput(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleAddInvestment()}
+                    onKeyDown={(e) => e.key === 'Enter' && handleRequestDeposit()}
                     className="w-full pl-8 pr-3 py-2.5 rounded-lg border border-slate-300 text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
                   />
                 </div>
                 <button
                   type="button"
-                  disabled={!isSynced}
-                  onClick={handleAddInvestment}
-                  className="px-5 py-2.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 text-white text-xs font-bold transition shadow-sm shrink-0"
+                  disabled={!isSynced || submitting || tableMissing}
+                  onClick={handleRequestDeposit}
+                  className="px-4 py-2.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 text-white text-xs font-bold transition shadow-sm shrink-0"
                 >
-                  + Add Investment
+                  {submitting ? 'Sending...' : '+ Add Investment'}
                 </button>
               </div>
 
@@ -821,14 +963,12 @@ export default function WithdrawInvestTab({
               ✓
             </span>
             <span>
-              {hasActivePosition
-                ? 'Your new capital starts earning proportional profit immediately on the next closed trade.'
-                : 'Adding capital starts a fresh investment cycle and begins compounding immediately.'}
+              Your investment request is sent to the Admin Approval Queue and starts compounding once approved.
             </span>
           </div>
         </div>
 
-        {/* Right: Withdraw Your Funds (12-Month 20% Policy + Full Withdrawal) */}
+        {/* Right: Withdraw Your Funds (12-Month Lock + Pending Queue Guard) */}
         <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-start gap-3">
@@ -846,22 +986,25 @@ export default function WithdrawInvestTab({
             </div>
             <span
               className={`self-start sm:self-auto whitespace-nowrap shrink-0 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-                !hasActivePosition
-                  ? 'bg-slate-100 text-slate-500 border-slate-200'
-                  : isWithdrawalEligible
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-violet-50 text-violet-700 border-violet-200'
+                pendingWithdrawal
+                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                  : !ledgerSummary.hasActivePosition
+                    ? 'bg-slate-100 text-slate-500 border-slate-200'
+                    : isWithdrawalEligible
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-violet-50 text-violet-700 border-violet-200'
               }`}
             >
-              {!hasActivePosition
-                ? 'No Active Balance'
-                : isWithdrawalEligible
-                  ? 'Withdrawals Unlocked'
-                  : `${daysRemaining}d to Unlock`}
+              {pendingWithdrawal
+                ? 'Approval Pending'
+                : !ledgerSummary.hasActivePosition
+                  ? 'No Active Balance'
+                  : isWithdrawalEligible
+                    ? 'Withdrawals Unlocked'
+                    : `${daysRemaining}d to Unlock`}
             </span>
           </div>
 
-          {/* 12-Month Eligibility Progress Bar */}
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] font-semibold">
               <span className="text-slate-600">
@@ -884,7 +1027,7 @@ export default function WithdrawInvestTab({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Option A: Withdraw 20% After 12 Months */}
+            {/* Option A: Withdraw 20% */}
             <div className="relative rounded-xl border border-violet-200 bg-violet-50/40 p-4 pt-5 flex flex-col justify-between gap-4">
               <span className="absolute -top-2.5 right-3 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-600 text-white shadow-sm">
                 After 12 Months
@@ -900,15 +1043,26 @@ export default function WithdrawInvestTab({
               </div>
               <button
                 type="button"
-                disabled={!isSynced || !isWithdrawalEligible || partialWithdrawAmount <= 0}
+                disabled={
+                  !isSynced ||
+                  !isWithdrawalEligible ||
+                  Boolean(pendingWithdrawal) ||
+                  partialWithdrawAmount <= 0 ||
+                  submitting ||
+                  tableMissing
+                }
                 onClick={() => setPendingAction('withdraw_20')}
-                className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-violet-600 hover:bg-violet-700 text-white disabled:bg-violet-200 disabled:text-violet-500 disabled:cursor-not-allowed transition"
+                className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-violet-600 hover:bg-violet-700 text-white disabled:bg-violet-200 disabled:text-violet-600 disabled:cursor-not-allowed transition"
               >
-                {isWithdrawalEligible ? 'Request 20% Withdrawal' : 'Locked (12-Month Hold)'}
+                {pendingWithdrawal
+                  ? 'Approval Pending'
+                  : isWithdrawalEligible
+                    ? 'Request 20% Withdrawal'
+                    : 'Locked (12-Month Hold)'}
               </button>
             </div>
 
-            {/* Option B: Withdraw All (After 12 Months) */}
+            {/* Option B: Withdraw All */}
             <div className="relative rounded-xl border border-slate-200 bg-slate-50/60 p-4 pt-5 flex flex-col justify-between gap-4">
               <span className="absolute -top-2.5 right-3 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#080E1A] text-white shadow-sm">
                 After 12 Months
@@ -919,42 +1073,53 @@ export default function WithdrawInvestTab({
                   After 12 months, remove your entire investment along with all earned profits to close your position.
                 </p>
                 <p className="text-xs font-mono font-bold text-slate-900 mt-2">
-                  Full Payout: {formatCurrency(currentValue)}
+                  Full Payout: {formatCurrency(ledgerSummary.currentValue)}
                 </p>
               </div>
               <button
                 type="button"
-                disabled={!isSynced || !isWithdrawalEligible || currentValue <= 0}
+                disabled={
+                  !isSynced ||
+                  !isWithdrawalEligible ||
+                  Boolean(pendingWithdrawal) ||
+                  ledgerSummary.currentValue <= 0 ||
+                  submitting ||
+                  tableMissing
+                }
                 onClick={() => setPendingAction('withdraw_all')}
                 className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-[#080E1A] hover:bg-slate-800 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition"
               >
-                {isWithdrawalEligible ? 'Request Full Withdrawal' : 'Locked (12-Month Hold)'}
+                {pendingWithdrawal
+                  ? 'Approval Pending'
+                  : isWithdrawalEligible
+                    ? 'Request Full Withdrawal'
+                    : 'Locked (12-Month Hold)'}
               </button>
             </div>
           </div>
 
-          {/* Inline Withdrawal Confirmation Drawer */}
+          {/* Inline Request Confirmation Drawer */}
           {pendingAction && (
             <div className="rounded-xl border border-slate-300 bg-slate-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="text-xs text-slate-700">
                 {pendingAction === 'withdraw_20' ? (
                   <>
-                    Confirm withdrawing <strong className="font-mono text-violet-700">{formatCurrency(partialWithdrawAmount)}</strong> (20%)?{' '}
-                    Remaining <strong className="font-mono">{formatCurrency(Math.max(0, currentValue - partialWithdrawAmount))}</strong> stays invested and starts a new 12-month partial withdrawal cycle.
+                    Submit a <strong className="font-mono text-violet-700">{formatCurrency(partialWithdrawAmount)}</strong> (20%) withdrawal request to the <strong>Admin Approval Queue</strong>? Your balance updates once approved.
                   </>
                 ) : (
                   <>
-                    Confirm withdrawing <strong className="font-mono text-slate-900">{formatCurrency(currentValue)}</strong> (100%) to exit your position?{' '}
+                    Submit a full withdrawal request of <strong className="font-mono text-slate-900">{formatCurrency(ledgerSummary.currentValue)}</strong> (100%) to the <strong>Admin Approval Queue</strong>? Your position closes once approved.
                   </>
                 )}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={pendingAction === 'withdraw_20' ? confirmWithdraw20 : confirmWithdrawAll}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[#0F766E] hover:bg-[#0D655E] text-white transition"
+                  disabled={submitting}
+                  onClick={() => handleConfirmWithdrawal(pendingAction)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 text-white transition"
                 >
-                  Confirm
+                  {submitting ? 'Submitting...' : 'Submit Request'}
                 </button>
                 <button
                   type="button"
@@ -969,15 +1134,97 @@ export default function WithdrawInvestTab({
         </div>
       </div>
 
-      {/* 3. BOTTOM PANEL: INVESTMENT OVERVIEW CHART + RECENT TRANSACTIONS */}
+      {/* 3. SUBMITTED CAPITAL REQUESTS & APPROVAL STATUS */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
+              Capital Requests &amp; Approval Status
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Every Add Investment, Withdraw 20%, and Withdraw All request is tracked here with live admin status.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono font-semibold text-slate-500">
+            {requests.filter((r) => r.status === 'pending').length} Pending · {requests.length} Total
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-50/75 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                <th className="py-3 px-5">Request Type</th>
+                <th className="py-3 px-5 text-right">Amount (USD)</th>
+                <th className="py-3 px-5 text-center">Strategy Date</th>
+                <th className="py-3 px-5 text-center">Submitted</th>
+                <th className="py-3 px-5 text-center">Status</th>
+                <th className="py-3 px-5">Admin Note</th>
+                <th className="py-3 px-5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
+              {loadingRequests ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-5 text-center text-slate-400">
+                    Loading your capital requests...
+                  </td>
+                </tr>
+              ) : requests.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 px-5 text-center text-slate-500">
+                    No investment or withdrawal requests submitted yet.
+                  </td>
+                </tr>
+              ) : (
+                requests.map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="py-3 px-5 font-bold text-slate-900">
+                      {requestTypeLabel(r.request_type)}
+                    </td>
+                    <td className="py-3 px-5 text-right font-mono font-extrabold text-slate-900">
+                      {formatCurrency(Number(r.settled_amount ?? r.amount))}
+                    </td>
+                    <td className="py-3 px-5 text-center font-mono text-slate-600">
+                      {r.settled_date || r.replay_date}
+                    </td>
+                    <td className="py-3 px-5 text-center font-mono text-slate-500 text-[11px]">
+                      {formatUtcTimestamp(r.created_at)}
+                    </td>
+                    <td className="py-3 px-5 text-center">{renderStatusPill(r.status)}</td>
+                    <td className="py-3 px-5 text-slate-500 max-w-[200px] truncate" title={r.admin_note || ''}>
+                      {r.admin_note || '—'}
+                    </td>
+                    <td className="py-3 px-5 text-right">
+                      {r.status === 'pending' ? (
+                        <button
+                          type="button"
+                          disabled={cancelingId === r.id}
+                          onClick={() => handleCancelRequest(r.id)}
+                          className="text-xs font-semibold text-rose-600 hover:text-rose-800 disabled:opacity-50"
+                        >
+                          {cancelingId === r.id ? 'Canceling...' : 'Cancel'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">Finalized</span>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 4. BOTTOM PANEL: INVESTMENT OVERVIEW CHART + RECENT TRANSACTIONS */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-hidden">
-        {/* Left: Investment Overview Chart */}
         <div className="lg:col-span-7 p-6 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Investment Overview</h2>
               <p className="text-[11px] text-slate-500">
-                Your actual compounded account value after deposits, profits &amp; withdrawals
+                Your actual compounded account value after approved deposits, profits &amp; withdrawals
               </p>
             </div>
             {activePoint && (
@@ -1004,7 +1251,6 @@ export default function WithdrawInvestTab({
                   </linearGradient>
                 </defs>
 
-                {/* Y-axis gridlines */}
                 {chartGeom.yTicks.map((t, i) => (
                   <g key={i}>
                     <line
@@ -1029,7 +1275,6 @@ export default function WithdrawInvestTab({
                   </g>
                 ))}
 
-                {/* Area + Line */}
                 {chartGeom.mapped.length > 1 && (
                   <>
                     <path d={chartGeom.areaD} fill={`url(#${gradientId})`} />
@@ -1044,7 +1289,6 @@ export default function WithdrawInvestTab({
                   </>
                 )}
 
-                {/* Hover vertical line */}
                 {hoveredIdx !== null && chartGeom.mapped[hoveredIdx] && (
                   <line
                     x1={chartGeom.mapped[hoveredIdx].x}
@@ -1057,7 +1301,6 @@ export default function WithdrawInvestTab({
                   />
                 )}
 
-                {/* Markers */}
                 {chartGeom.markerIndices.map((idx) => {
                   const pt = chartGeom.mapped[idx];
                   const isLast = idx === chartGeom.mapped.length - 1;
@@ -1081,7 +1324,6 @@ export default function WithdrawInvestTab({
                   );
                 })}
 
-                {/* X-axis labels */}
                 {chartGeom.xTicks.map((t, i) => (
                   <text
                     key={i}
@@ -1099,12 +1341,11 @@ export default function WithdrawInvestTab({
             </div>
           ) : (
             <div className="py-12 text-center text-xs text-slate-400">
-              Waiting for live replay data...
+              Waiting for live strategy data...
             </div>
           )}
         </div>
 
-        {/* Right: Recent Transactions */}
         <div className="lg:col-span-5 p-6 flex flex-col">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-bold text-slate-900">Recent Transactions</h2>
@@ -1177,7 +1418,7 @@ export default function WithdrawInvestTab({
                       : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                   }`}
                 >
-                  {tab === 'all' ? 'All Entries' : tab === 'capital' ? 'Deposits & Withdrawals' : 'Trade Profits / Losses'}
+                  {tab === 'all' ? 'All Entries' : tab === 'capital' ? 'Approved Deposits & Withdrawals' : 'Trade Profits / Losses'}
                 </button>
               ))}
             </div>
