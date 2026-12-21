@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabaseClient';
 import ConsoleShell, { SidebarItem } from '@/components/ConsoleShell';
 import TradeHistoryFilter from '@/components/TradeHistoryFilter';
 import WithdrawInvestTab, { CapitalEquityPoint } from '@/components/WithdrawInvestTab';
+import AppointmentTab, { ClientType } from '@/components/AppointmentTab';
 
 export const dynamic = 'force-dynamic';
 
@@ -56,6 +57,8 @@ interface DistributedReport {
   file_size: string;
   status: string;
   created_at: string;
+  report_scope?: string | null;
+  recipient_id?: string | null;
 }
 
 // SVG Canvas Geometry
@@ -128,10 +131,13 @@ export default function UnifiedClientPortal() {
   const supabase = createClient();
   const gradientId = useId();
 
-  const [activeTab, setActiveTab] = useState<'performance' | 'capital' | 'reporting'>('performance');
+  const [activeTab, setActiveTab] = useState<'performance' | 'capital' | 'reporting' | 'appointment'>('performance');
   const [userId, setUserId] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');
   const [userRole, setUserRole] = useState<'client' | 'admin'>('client');
+  const [userName, setUserName] = useState<string>('');
+  const [clientType, setClientType] = useState<ClientType>('viewer');
+  const [initialCapital, setInitialCapital] = useState<number>(0);
   const [portfolioData, setPortfolioData] = useState<PortfolioData | null>(null);
 
   // --- Dynamic Equity Curve Filter States ---
@@ -172,14 +178,35 @@ export default function UnifiedClientPortal() {
         setUserEmail(authData.session.user.email || 'Authenticated User');
       }
 
-      const { data: profile } = await supabase
+      const { data: extProfile, error: extProfileErr } = await supabase
         .from('profiles')
-        .select('role')
+        .select('role, name, client_type, initial_capital')
         .eq('id', authData.session.user.id)
         .single();
 
-      if (isMounted && profile?.role === 'admin') {
-        setUserRole('admin');
+      let resolvedRole: string | null = extProfile?.role ?? null;
+      let resolvedName: string = extProfile?.name || '';
+      let resolvedClientType: ClientType =
+        extProfile?.client_type === 'investor' ? 'investor' : 'viewer';
+      let resolvedInitialCapital: number = Number(extProfile?.initial_capital) || 0;
+
+      if (extProfileErr) {
+        const { data: baseProfile } = await supabase
+          .from('profiles')
+          .select('role, name')
+          .eq('id', authData.session.user.id)
+          .single();
+        resolvedRole = baseProfile?.role ?? null;
+        resolvedName = baseProfile?.name || '';
+      }
+
+      if (isMounted) {
+        if (resolvedRole === 'admin') {
+          setUserRole('admin');
+        }
+        setUserName(resolvedName);
+        setClientType(resolvedClientType);
+        setInitialCapital(resolvedInitialCapital);
       }
     }
 
@@ -205,8 +232,8 @@ export default function UnifiedClientPortal() {
 
     const { data, error } = await supabase
       .from('reports')
-      .select('id, title, file_path, file_size, status, created_at')
-      .eq('recipient_id', userId)
+      .select('id, title, file_path, file_size, status, created_at, report_scope, recipient_id')
+      .or(`recipient_id.eq.${userId},report_scope.eq.capital`)
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -254,7 +281,7 @@ export default function UnifiedClientPortal() {
       window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     }
 
-    if (report.status !== 'Viewed') {
+    if (report.status !== 'Viewed' && report.report_scope !== 'capital' && report.recipient_id === userId) {
       const { error: updateError } = await supabase
         .from('reports')
         .update({ status: 'Viewed' })
@@ -332,6 +359,17 @@ export default function UnifiedClientPortal() {
       icon: (
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+        </svg>
+      ),
+    },
+    {
+      id: 'appointment',
+      label: 'Appointment',
+      active: activeTab === 'appointment',
+      onClick: () => setActiveTab('appointment'),
+      icon: (
+        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
         </svg>
       ),
     },
@@ -519,7 +557,9 @@ export default function UnifiedClientPortal() {
       ? 'Performance Dashboard'
       : activeTab === 'capital'
       ? 'Withdraw & Invest'
-      : 'Quarterly Reporting';
+      : activeTab === 'reporting'
+      ? 'Quarterly Reporting'
+      : 'Appointment';
 
   const formatPublishedDate = (isoDate: string) =>
     new Date(isoDate).toLocaleDateString('en-US', {
@@ -964,7 +1004,7 @@ export default function UnifiedClientPortal() {
                     >
                       <div className="flex items-start justify-between">
                         <div>
-                          <h3 className="text-lg font-bold text-slate-900">{report.title}</h3>
+                          <div className="flex flex-wrap items-center gap-2"><h3 className="text-lg font-bold text-slate-900">{report.title}</h3>{report.report_scope === 'capital' && (<span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#0F766E] border border-teal-200">Our Capital</span>)}</div>
                           <p className="text-xs font-mono text-slate-500 mt-1">
                             Published: {formatPublishedDate(report.created_at)}
                           </p>
@@ -1019,6 +1059,23 @@ export default function UnifiedClientPortal() {
               </div>
             )}
           </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* VIEW 4: APPOINTMENT (CONSULTATION & INITIAL INVESTMENT)                   */}
+        {/* ========================================================================= */}
+        {activeTab === 'appointment' && (
+          <AppointmentTab
+            userId={userId}
+            userEmail={userEmail}
+            userName={userName}
+            clientType={clientType}
+            initialCapital={initialCapital}
+            replayDate={(portfolioData as unknown as { date?: string } | null)?.date || null}
+            strategyBalance={(pKpis as unknown as { current_balance_num?: number } | undefined)?.current_balance_num ?? (pKpis?.invested_capital_num || 100000)}
+            basePrincipal={pKpis?.invested_capital_num || 100000}
+            latestTradeNum={Number((rawCurve[rawCurve.length - 1] as unknown as { trade_num?: number } | undefined)?.trade_num ?? 0)}
+          />
         )}
       </div>
     </ConsoleShell>
