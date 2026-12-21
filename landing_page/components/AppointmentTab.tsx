@@ -423,12 +423,9 @@ export default function AppointmentTab({
           </div>
           <div>
             <p className="text-sm font-bold text-slate-900">
-              Book a meeting with our team and get expert guidance on your investment journey.
+              Book a meeting with our team.
             </p>
           </div>
-        </div>
-        <div className="self-start sm:self-auto text-right">
-          <p className="text-sm italic font-semibold text-amber-700">Your Goals, Our Guidance</p>
         </div>
       </div>
 
@@ -638,16 +635,6 @@ export default function AppointmentTab({
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-1.5">
-                <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                  </svg>
-                </div>
-                <p className="text-xs font-bold text-slate-900">Investment Strategy Guidance</p>
-                <p className="text-[11px] text-slate-500">Plan your smart investment strategy</p>
-              </div>
-
               <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-1.5">
                 <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
