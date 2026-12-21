@@ -230,7 +230,7 @@ export default function WithdrawInvestTab({
   const cycleMonthsElapsed = Math.min(12, Math.floor(elapsedDays / 30.4375));
   const daysRemaining = Math.max(0, daysBetweenUTC(activeDate, unlockDate));
   const lockProgressPct = Math.min(100, Math.max(0, (elapsedDays / totalCycleDays) * 100));
-  const isPartialEligible = hasActivePosition && activeDate >= unlockDate;
+  const isWithdrawalEligible = hasActivePosition && activeDate >= unlockDate;
   const partialWithdrawAmount = Math.round(currentValue * 0.2 * 100) / 100;
 
   // Detect if Admin Engine was rewound earlier than the latest user transaction
@@ -448,7 +448,7 @@ export default function WithdrawInvestTab({
   };
 
   const confirmWithdraw20 = () => {
-    if (!isSynced || !isPartialEligible || partialWithdrawAmount <= 0) return;
+    if (!isSynced || !isWithdrawalEligible || partialWithdrawAmount <= 0) return;
     const unitsSold = Math.min(activeLedger.units, partialWithdrawAmount / unitPrice);
     const tx: CapitalTransaction = {
       id: `w20-${Date.now()}`,
@@ -473,12 +473,12 @@ export default function WithdrawInvestTab({
     setPendingAction(null);
     setNotice({
       kind: 'success',
-      text: `20% withdrawal of ${formatCurrency(partialWithdrawAmount)} processed. Your remaining 80% continues compounding; next 20% unlocks on ${formatDisplayDate(addMonthsUTC(activeDate, 12))}.`,
+      text: `20% withdrawal of ${formatCurrency(partialWithdrawAmount)} processed. Your remaining 80% continues compounding; next withdrawal unlocks on ${formatDisplayDate(addMonthsUTC(activeDate, 12))}.`,
     });
   };
 
   const confirmWithdrawAll = () => {
-    if (!isSynced || !hasActivePosition || currentValue <= 0) return;
+    if (!isSynced || !isWithdrawalEligible || currentValue <= 0) return;
     const payout = Math.round(currentValue * 100) / 100;
     const tx: CapitalTransaction = {
       id: `wall-${Date.now()}`,
@@ -840,23 +840,23 @@ export default function WithdrawInvestTab({
               <div>
                 <h2 className="text-base font-bold text-slate-900">Withdraw Your Funds</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Policy: withdraw up to 20% every 12 months, or exit with 100% of your capital &amp; profits.
+                  Policy: withdraw 20% or 100% of your capital &amp; profits after a 12-month holding period.
                 </p>
               </div>
             </div>
             <span
-              className={`self-start sm:self-auto px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+              className={`self-start sm:self-auto whitespace-nowrap shrink-0 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
                 !hasActivePosition
                   ? 'bg-slate-100 text-slate-500 border-slate-200'
-                  : isPartialEligible
+                  : isWithdrawalEligible
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     : 'bg-violet-50 text-violet-700 border-violet-200'
               }`}
             >
               {!hasActivePosition
                 ? 'No Active Balance'
-                : isPartialEligible
-                  ? '20% Unlocked'
+                : isWithdrawalEligible
+                  ? 'Withdrawals Unlocked'
                   : `${daysRemaining}d to Unlock`}
             </span>
           </div>
@@ -865,10 +865,10 @@ export default function WithdrawInvestTab({
           <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] font-semibold">
               <span className="text-slate-600">
-                12-Month Partial Withdrawal Cycle ({cycleMonthsElapsed} / 12 months)
+                12-Month Withdrawal Lock Cycle ({cycleMonthsElapsed} / 12 months)
               </span>
               <span className="font-mono text-slate-700">
-                {isPartialEligible
+                {isWithdrawalEligible
                   ? 'Eligible Now'
                   : `Unlocks ${formatDisplayDate(unlockDate)}`}
               </span>
@@ -876,7 +876,7 @@ export default function WithdrawInvestTab({
             <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-500 ${
-                  isPartialEligible ? 'bg-emerald-500' : 'bg-violet-500'
+                  isWithdrawalEligible ? 'bg-emerald-500' : 'bg-violet-500'
                 }`}
                 style={{ width: `${lockProgressPct}%` }}
               />
@@ -900,20 +900,23 @@ export default function WithdrawInvestTab({
               </div>
               <button
                 type="button"
-                disabled={!isSynced || !isPartialEligible || partialWithdrawAmount <= 0}
+                disabled={!isSynced || !isWithdrawalEligible || partialWithdrawAmount <= 0}
                 onClick={() => setPendingAction('withdraw_20')}
                 className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-violet-600 hover:bg-violet-700 text-white disabled:bg-violet-200 disabled:text-violet-500 disabled:cursor-not-allowed transition"
               >
-                {isPartialEligible ? 'Request 20% Withdrawal' : 'Locked (12-Month Hold)'}
+                {isWithdrawalEligible ? 'Request 20% Withdrawal' : 'Locked (12-Month Hold)'}
               </button>
             </div>
 
-            {/* Option B: Withdraw All */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 pt-5 flex flex-col justify-between gap-4">
+            {/* Option B: Withdraw All (After 12 Months) */}
+            <div className="relative rounded-xl border border-slate-200 bg-slate-50/60 p-4 pt-5 flex flex-col justify-between gap-4">
+              <span className="absolute -top-2.5 right-3 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#080E1A] text-white shadow-sm">
+                After 12 Months
+              </span>
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Withdraw All</h3>
                 <p className="text-xs text-slate-600 mt-1">
-                  Remove your entire investment along with all earned profits to close your position.
+                  After 12 months, remove your entire investment along with all earned profits to close your position.
                 </p>
                 <p className="text-xs font-mono font-bold text-slate-900 mt-2">
                   Full Payout: {formatCurrency(currentValue)}
@@ -921,11 +924,11 @@ export default function WithdrawInvestTab({
               </div>
               <button
                 type="button"
-                disabled={!isSynced || !hasActivePosition || currentValue <= 0}
+                disabled={!isSynced || !isWithdrawalEligible || currentValue <= 0}
                 onClick={() => setPendingAction('withdraw_all')}
-                className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-[#080E1A] hover:bg-slate-800 text-white disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed transition"
+                className="w-full py-2.5 px-3 rounded-lg text-xs font-bold bg-[#080E1A] hover:bg-slate-800 text-white disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition"
               >
-                Request Full Withdrawal
+                {isWithdrawalEligible ? 'Request Full Withdrawal' : 'Locked (12-Month Hold)'}
               </button>
             </div>
           </div>
@@ -942,11 +945,6 @@ export default function WithdrawInvestTab({
                 ) : (
                   <>
                     Confirm withdrawing <strong className="font-mono text-slate-900">{formatCurrency(currentValue)}</strong> (100%) to exit your position?{' '}
-                    {!isPartialEligible && (
-                      <span className="text-amber-700 font-semibold">
-                        (Early full exit before {formatDisplayDate(unlockDate)}.)
-                      </span>
-                    )}
                   </>
                 )}
               </div>
