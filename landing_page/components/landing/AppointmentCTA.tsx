@@ -394,19 +394,6 @@ export default function AppointmentCTA() {
                     is confirmed for <strong className="text-white">{appointmentDate}</strong> at{' '}
                     <strong className="text-white">{timeSlot} UTC</strong>.
                   </p>
-                  <ul className="mt-3 space-y-1 text-[11px] text-slate-300">
-                    <li>• Saved to QuantLensAI booking ledger</li>
-                    <li>
-                      • {bookingResult.calendarSynced
-                        ? 'Added to both your and the admin Google Calendar'
-                        : 'Google Calendar invite ready below'}
-                    </li>
-                    <li>
-                      • {bookingResult.emailSent
-                        ? `Confirmation email sent to ${email}`
-                        : `Confirmation prepared for ${email}`}
-                    </li>
-                  </ul>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
