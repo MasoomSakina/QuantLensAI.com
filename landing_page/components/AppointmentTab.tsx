@@ -49,7 +49,7 @@ const TIME_SLOTS = [
 ];
 
 const VIEWER_REASONS = [
-  'Start Investing ($100,000 Initial Capital)',
+  'Start Investing ($1,000 Initial Capital)',
   'Investment Strategy Guidance',
   'Platform & Risk Walkthrough',
   'Account Support',
@@ -62,7 +62,7 @@ const INVESTOR_REASONS = [
   'Portfolio Review',
 ];
 
-const DEFAULT_INITIAL_AMOUNT = 100000;
+const DEFAULT_INITIAL_AMOUNT = 1000;
 const MAX_MESSAGE_LEN = 500;
 
 function formatCurrency(val: number, decimals = 0): string {
@@ -227,7 +227,7 @@ export default function AppointmentTab({
 
     const parsedAmount = Number(initialAmountInput.replace(/[^0-9.]/g, ''));
     if (!isInvestor && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) {
-      setNotice({ kind: 'error', text: 'Please enter a valid initial investment amount (e.g., 100000).' });
+      setNotice({ kind: 'error', text: 'Please enter a valid initial investment amount (e.g., 1000).' });
       return;
     }
 
@@ -275,7 +275,7 @@ export default function AppointmentTab({
       let depositWarning = '';
       if (!isInvestor && submitInvestmentRequest && userId) {
         const authEmail = session?.user?.email?.trim() || userEmail;
-        const safeBase = basePrincipal > 0 ? basePrincipal : DEFAULT_INITIAL_AMOUNT;
+        const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
         const unitPrice = strategyBalance > 0 ? strategyBalance / safeBase : 1;
 
         const { error: reqErr } = await supabase.from('capital_requests').insert({
@@ -424,18 +424,6 @@ export default function AppointmentTab({
           <div>
             <p className="text-sm font-bold text-slate-900">
               Book a meeting with our team and get expert guidance on your investment journey.
-            </p>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Account Status:{' '}
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ml-1 ${
-                  isInvestor
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-slate-100 text-slate-600 border-slate-200'
-                }`}
-              >
-                {isInvestor ? 'Active Investor' : 'Viewer — Fund Preview'}
-              </span>
             </p>
           </div>
         </div>
@@ -590,7 +578,7 @@ export default function AppointmentTab({
                     step="any"
                     value={initialAmountInput}
                     onChange={(e) => setInitialAmountInput(e.target.value)}
-                    placeholder="100000"
+                    placeholder="1000"
                     className="w-full pl-8 pr-3 py-2.5 rounded-lg border border-amber-300 bg-white text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
                   />
                 </div>
