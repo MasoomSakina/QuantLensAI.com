@@ -94,8 +94,15 @@ export default function AdminManagementPage() {
   const startEditing = (e: React.MouseEvent, user: ProfileUser) => {
     e.stopPropagation();
     setConfirmDeleteId(null);
+    setErrorMsg('');
+    setInfoMsg('');
     setEditingId(user.id);
-    setEditCapitalValue((user.capital ?? 0).toString());
+    const isInvestor = user.client_type === 'investor';
+    const currentDisplayCap =
+      isInvestor && (user.initial_capital ?? 0) > 0
+        ? user.initial_capital ?? 0
+        : user.capital ?? 0;
+    setEditCapitalValue(currentDisplayCap.toString());
   };
 
   const saveCapital = async (
@@ -103,27 +110,158 @@ export default function AdminManagementPage() {
     id: string
   ) => {
     e.stopPropagation();
-    const parsed = parseFloat(editCapitalValue);
-    const newCapital = isNaN(parsed) ? 0 : parsed;
+    const targetUser = users.find((u) => u.id === id);
+    const isInvestor = !tierMigrationMissing && targetUser?.client_type === 'investor';
+
+    const parsed = Number(editCapitalValue);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setErrorMsg('Please enter a valid capital amount (0 or greater).');
+      return;
+    }
+    const newCapital = Math.round(parsed * 100) / 100;
+
+    if (isInvestor && newCapital <= 0) {
+      setErrorMsg(
+        'Active investor capital must be greater than $0. Use Delete or a full withdrawal to close the account.'
+      );
+      return;
+    }
 
     setSavingId(id);
     setErrorMsg('');
+    setInfoMsg('');
 
-    const { error } = await supabase
-      .from('profiles')
-      .update({ capital: newCapital })
-      .eq('id', id);
+    const fmtAmt = newCapital.toLocaleString('en-US', {
+      minimumFractionDigits: Number.isInteger(newCapital) ? 0 : 2,
+      maximumFractionDigits: 2,
+    });
+    const targetName = targetUser ? getDisplayName(targetUser) : 'Client';
 
-    if (error) {
-      setErrorMsg(`Failed to update capital: ${error.message}`);
-    } else {
-      setUsers((prev) =>
-        prev.map((user) =>
-          user.id === id ? { ...user, capital: newCapital } : user
-        )
-      );
-      setEditingId(null);
+    // Track the synced initial deposit row so we can restore it if profiles update fails
+    let syncedReq: {
+      id: string;
+      prevAmount: number | string;
+      prevSettledAmount: number | string | null;
+    } | null = null;
+    let extraApprovedCount = 0;
+
+    if (isInvestor) {
+      const { data: depRows, error: depFetchErr } = await supabase
+        .from('capital_requests')
+        .select('id, amount, settled_amount, is_initial')
+        .eq('user_id', id)
+        .eq('request_type', 'deposit')
+        .eq('status', 'approved')
+        .order('is_initial', { ascending: false })
+        .order('created_at', { ascending: true });
+
+      if (depFetchErr) {
+        setErrorMsg(`Failed to read approved initial deposit: ${depFetchErr.message}`);
+        setSavingId(null);
+        return;
+      }
+
+      const { data: allApproved } = await supabase
+        .from('capital_requests')
+        .select('id')
+        .eq('user_id', id)
+        .eq('status', 'approved');
+
+      const initialRow = depRows && depRows.length > 0 ? depRows[0] : null;
+      if (allApproved && initialRow) {
+        extraApprovedCount = Math.max(0, allApproved.length - 1);
+      }
+
+      if (initialRow) {
+        const { data: updatedReqs, error: reqUpdErr } = await supabase
+          .from('capital_requests')
+          .update({
+            amount: newCapital,
+            settled_amount: newCapital,
+          })
+          .eq('id', initialRow.id)
+          .select('id');
+
+        if (reqUpdErr || !updatedReqs || updatedReqs.length === 0) {
+          setErrorMsg(
+            reqUpdErr
+              ? `Failed to sync initial deposit in capital_requests: ${reqUpdErr.message}`
+              : 'Could not update the approved initial deposit row in capital_requests (check Admin UPDATE RLS policy).'
+          );
+          setSavingId(null);
+          return;
+        }
+
+        syncedReq = {
+          id: initialRow.id,
+          prevAmount: initialRow.amount,
+          prevSettledAmount: initialRow.settled_amount ?? null,
+        };
+      }
     }
+
+    const profilePayload = isInvestor
+      ? { capital: newCapital, initial_capital: newCapital }
+      : { capital: newCapital };
+
+    const { data: updatedProfiles, error: profErr } = await supabase
+      .from('profiles')
+      .update(profilePayload)
+      .eq('id', id)
+      .select('id');
+
+    if (profErr || !updatedProfiles || updatedProfiles.length === 0) {
+      if (syncedReq) {
+        await supabase
+          .from('capital_requests')
+          .update({
+            amount: syncedReq.prevAmount,
+            settled_amount: syncedReq.prevSettledAmount,
+          })
+          .eq('id', syncedReq.id);
+      }
+      setErrorMsg(
+        profErr
+          ? `Failed to update capital: ${profErr.message}`
+          : 'Could not update profile capital (check Admin UPDATE RLS policy on profiles).'
+      );
+      setSavingId(null);
+      return;
+    }
+
+    setUsers((prev) =>
+      prev.map((user) =>
+        user.id === id
+          ? {
+              ...user,
+              capital: newCapital,
+              ...(isInvestor ? { initial_capital: newCapital } : {}),
+            }
+          : user
+      )
+    );
+    setEditingId(null);
+
+    if (isInvestor) {
+      if (syncedReq) {
+        const extraNote =
+          extraApprovedCount > 0
+            ? ` (Note: ${extraApprovedCount} other approved deposit/withdrawal ${
+                extraApprovedCount === 1 ? 'entry exists' : 'entries exist'
+              }, so total portfolio value reflects the full ledger.)`
+            : '';
+        setInfoMsg(
+          `Synced ${targetName}'s capital to $${fmtAmt} in profiles and their approved initial deposit.${extraNote}`
+        );
+      } else {
+        setInfoMsg(
+          `Updated ${targetName}'s profiles.capital and profiles.initial_capital to $${fmtAmt} (no approved deposit row was found in capital_requests to sync).`
+        );
+      }
+    } else {
+      setInfoMsg(`Updated ${targetName}'s capital to $${fmtAmt}.`);
+    }
+
     setSavingId(null);
   };
 
@@ -490,6 +628,8 @@ export default function AdminManagementPage() {
                             <span className="text-slate-500 text-xs">$</span>
                             <input
                               type="number"
+                              min="0"
+                              step="any"
                               className="w-24 rounded border border-teal-400 px-2 py-1 text-right text-xs focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
                               value={editCapitalValue}
                               onChange={(e) => setEditCapitalValue(e.target.value)}
