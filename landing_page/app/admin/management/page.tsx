@@ -394,26 +394,26 @@ export default function AdminManagementPage() {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                <th className="py-4 px-6">ID</th>
-                <th className="py-4 px-6">Name</th>
-                <th className="py-4 px-6">Email Address</th>
-                <th className="py-4 px-6 text-center">Role</th>
-                <th className="py-4 px-6 text-center">Client Tier</th>
-                <th className="py-4 px-6 text-right">Invested Capital</th>
-                <th className="py-4 px-6 text-center">Actions</th>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider whitespace-nowrap">
+                <th className="py-3.5 px-4">ID</th>
+                <th className="py-3.5 px-3">Name</th>
+                <th className="py-3.5 px-3">Email</th>
+                <th className="py-3.5 px-3 text-center">Role</th>
+                <th className="py-3.5 px-3 text-center">Tier</th>
+                <th className="py-3.5 px-3 text-right">Capital</th>
+                <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
+            <tbody className="divide-y divide-slate-100 text-[13px]">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-8 px-6 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 px-4 text-center text-xs text-slate-500">
                     Loading users from Supabase...
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 px-6 text-center text-xs text-slate-500">
+                  <td colSpan={7} className="py-8 px-4 text-center text-xs text-slate-500">
                     No active user profiles found.
                   </td>
                 </tr>
@@ -437,15 +437,17 @@ export default function AdminManagementPage() {
                     >
                       <td
                         title={user.id}
-                        className="py-4 px-6 font-mono font-semibold text-slate-700"
+                        className="py-3.5 px-4 font-mono text-xs font-semibold text-slate-700 whitespace-nowrap"
                       >
                         {formatDisplayId(user)}
                       </td>
-                      <td className="py-4 px-6 font-bold text-slate-900">
+                      <td className="py-3.5 px-3 font-semibold text-slate-900 whitespace-nowrap">
                         {getDisplayName(user)}
                       </td>
-                      <td className="py-4 px-6 text-slate-600">{user.email}</td>
-                      <td className="py-4 px-6 text-center">
+                      <td className="py-3.5 px-3 text-slate-600 whitespace-nowrap">
+                        {user.email}
+                      </td>
+                      <td className="py-3.5 px-3 text-center whitespace-nowrap">
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
                             user.role === 'admin'
@@ -458,7 +460,7 @@ export default function AdminManagementPage() {
                       </td>
 
                       {/* Client Tier Badge */}
-                      <td className="py-4 px-6 text-center">
+                      <td className="py-3.5 px-3 text-center whitespace-nowrap">
                         {!isClient ? (
                           <span className="text-slate-400 text-xs">N/A</span>
                         ) : tierMigrationMissing ? (
@@ -479,16 +481,16 @@ export default function AdminManagementPage() {
                       {/* Editable Capital Column */}
                       <td
                         onClick={(e) => e.stopPropagation()}
-                        className="py-4 px-6 text-right font-mono"
+                        className="py-3.5 px-3 text-right font-mono whitespace-nowrap"
                       >
                         {user.role === 'admin' ? (
-                          <span className="text-slate-400">N/A</span>
+                          <span className="text-slate-400 text-xs">N/A</span>
                         ) : editingId === user.id ? (
-                          <div className="flex items-center justify-end gap-2">
-                            <span className="text-slate-500">$</span>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <span className="text-slate-500 text-xs">$</span>
                             <input
                               type="number"
-                              className="w-28 rounded border border-teal-400 px-2 py-1 text-right text-sm focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
+                              className="w-24 rounded border border-teal-400 px-2 py-1 text-right text-xs focus:outline-none focus:ring-1 focus:ring-[#0F766E]"
                               value={editCapitalValue}
                               onChange={(e) => setEditCapitalValue(e.target.value)}
                               onKeyDown={(e) => {
@@ -499,7 +501,7 @@ export default function AdminManagementPage() {
                             />
                           </div>
                         ) : (
-                          <span className="font-extrabold text-slate-900">
+                          <span className="font-bold text-slate-900">
                             ${(isInvestor && (user.initial_capital ?? 0) > 0
                               ? user.initial_capital ?? 0
                               : user.capital ?? 0
@@ -511,77 +513,74 @@ export default function AdminManagementPage() {
                       {/* Actions Column */}
                       <td
                         onClick={(e) => e.stopPropagation()}
-                        className="py-4 px-6 text-center"
+                        className="py-3.5 px-4 text-right whitespace-nowrap"
                       >
                         {isClient && (
                           <>
                             {editingId === user.id ? (
-                              <div className="flex items-center justify-center gap-2">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   disabled={savingId === user.id}
                                   onClick={(e) => saveCapital(e, user.id)}
-                                  className="text-emerald-600 hover:text-emerald-800 text-[11px] font-bold uppercase tracking-wider transition disabled:opacity-50"
+                                  className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50"
                                 >
                                   {savingId === user.id ? 'Saving...' : 'Save'}
                                 </button>
-                                <span className="text-slate-300">|</span>
                                 <button
                                   type="button"
                                   onClick={() => setEditingId(null)}
-                                  className="text-slate-400 hover:text-slate-600 text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-2.5 py-1 text-[11px] font-semibold transition"
                                 >
                                   Cancel
                                 </button>
                               </div>
                             ) : confirmDeleteId === user.id ? (
-                              <div className="flex items-center justify-center gap-2">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
                                   disabled={deletingId === user.id}
                                   onClick={(e) => handleDeleteUser(e, user.id)}
-                                  className="text-[#0F766E] hover:text-[#115E59] text-[11px] font-bold uppercase tracking-wider transition disabled:opacity-50"
+                                  className="rounded-md bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50"
                                 >
                                   {deletingId === user.id ? 'Removing...' : 'Confirm'}
                                 </button>
-                                <span className="text-slate-300">|</span>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteId(null)}
-                                  className="text-slate-400 hover:text-slate-600 text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-2.5 py-1 text-[11px] font-semibold transition"
                                 >
                                   Cancel
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 {!tierMigrationMissing && !isInvestor && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => openActivateModal(e, user)}
-                                      className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition"
-                                    >
-                                      Activate Investor
-                                    </button>
-                                    <span className="text-slate-300">|</span>
-                                  </>
+                                  <button
+                                    type="button"
+                                    title="Activate Investor (promote from Viewer)"
+                                    onClick={(e) => openActivateModal(e, user)}
+                                    className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-semibold shadow-sm transition whitespace-nowrap"
+                                  >
+                                    Activate
+                                  </button>
                                 )}
                                 <button
                                   type="button"
+                                  title="Edit Capital"
                                   onClick={(e) => startEditing(e, user)}
-                                  className="text-[#0F766E] hover:text-[#115E59] text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="rounded-md border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0F766E] px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap"
                                 >
-                                  Edit Capital
+                                  Edit
                                 </button>
-                                <span className="text-slate-300">|</span>
                                 <button
                                   type="button"
+                                  title="Delete User"
                                   onClick={() => {
                                     setEditingId(null);
                                     setConfirmDeleteId(user.id);
                                   }}
-                                  className="text-slate-500 hover:text-[#0F766E] text-[11px] font-bold uppercase tracking-wider transition"
+                                  className="rounded-md border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 text-slate-600 hover:text-rose-600 px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap"
                                 >
                                   Delete
                                 </button>
