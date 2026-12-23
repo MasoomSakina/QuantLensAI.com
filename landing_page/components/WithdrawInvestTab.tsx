@@ -37,6 +37,8 @@ interface CapitalRequestRow {
 
 interface ProfileMetaRow {
   id: string;
+  name?: string | null;
+  email?: string | null;
   role: string | null;
   status: string | null;
   client_type: 'viewer' | 'investor' | null;
@@ -44,6 +46,13 @@ interface ProfileMetaRow {
   investment_start_date: string | null;
   investment_unit_price: number | string | null;
   investment_after_trade_num: number | null;
+}
+
+interface ClientOption {
+  id: string;
+  name: string;
+  email: string;
+  client_type: 'viewer' | 'investor';
 }
 
 interface NormalizedTx {
@@ -348,6 +357,8 @@ export default function WithdrawInvestTab({
   const [requests, setRequests] = useState<CapitalRequestRow[]>([]);
   const [profileMeta, setProfileMeta] = useState<ProfileMetaRow | null>(null);
   const [pooledBuckets, setPooledBuckets] = useState<Array<{ id: string; txs: NormalizedTx[] }>>([]);
+  const [allClients, setAllClients] = useState<ClientOption[]>([]);
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
 
   const [depositInput, setDepositInput] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -360,16 +371,23 @@ export default function WithdrawInvestTab({
   const currentStrategyBal = strategyBalance > 0 ? strategyBalance : safeBasePrincipal;
   const currentUnitPrice = currentStrategyBal / safeBasePrincipal;
   const latestTradeNum = equityCurve.length > 0 ? Number(equityCurve[equityCurve.length - 1].trade_num) || 0 : 0;
-  const effectiveReplayDate =
+
+  const syncedReplayDate =
     normalizeDateIso(replayDate) ||
     normalizeDateIso(replayDisplayDate) ||
-    (equityCurve.length > 0 ? normalizeDateIso(equityCurve[equityCurve.length - 1].date) : '') ||
-    new Date().toISOString().slice(0, 10);
+    (equityCurve.length > 0 ? normalizeDateIso(equityCurve[equityCurve.length - 1].date) : '');
+  const hasCurveDate = Boolean(syncedReplayDate);
+  const effectiveReplayDate = syncedReplayDate || new Date().toISOString().slice(0, 10);
 
   const isAdmin = (profileMeta?.role ?? propUserRole) === 'admin';
   const effectiveClientType: 'viewer' | 'investor' =
     (profileMeta?.client_type ?? propClientType) === 'investor' ? 'investor' : 'viewer';
   const isInvestor = !isAdmin && effectiveClientType === 'investor';
+
+  const selectedClient = useMemo(
+    () => allClients.find((c) => c.id === selectedClientId) || null,
+    [allClients, selectedClientId]
+  );
 
   const loadData = useCallback(async () => {
     if (!userId) {
@@ -382,7 +400,7 @@ export default function WithdrawInvestTab({
       const { data: profData, error: profErr } = await supabase
         .from('profiles')
         .select(
-          'id, role, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
+          'id, name, email, role, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
         )
         .eq('id', userId)
         .single();
@@ -394,87 +412,116 @@ export default function WithdrawInvestTab({
         resolvedRole = p.role === 'admin' ? 'admin' : 'client';
       }
 
-      const { data: reqData, error: reqErr } = await supabase
-        .from('capital_requests')
-        .select('*')
-        .eq('user_id', userId)
-        .order('created_at', { ascending: false });
-
-      if (isMissingTableError(reqErr)) {
-        setTableMissing(true);
-        setRequests([]);
-      } else if (!reqErr && Array.isArray(reqData)) {
-        setTableMissing(false);
-        setRequests(reqData as CapitalRequestRow[]);
-      }
-
       if (resolvedRole === 'admin') {
-        const { data: invProfs } = await supabase
-          .from('profiles')
-          .select(
-            'id, role, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
-          )
-          .neq('role', 'admin')
-          .eq('client_type', 'investor')
-          .or('status.is.null,status.neq.left');
-
-        if (Array.isArray(invProfs) && invProfs.length > 0) {
-          const invIds = invProfs.map((x) => x.id);
-          const { data: invReqs } = await supabase
+        const [reqRes, clientRes] = await Promise.all([
+          supabase
             .from('capital_requests')
             .select('*')
-            .in('user_id', invIds)
-            .eq('status', 'approved')
-            .order('created_at', { ascending: true });
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('profiles')
+            .select(
+              'id, name, email, role, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
+            )
+            .neq('role', 'admin')
+            .or('status.is.null,status.neq.left')
+            .order('email', { ascending: true }),
+        ]);
 
-          const mapByUser = new Map<string, CapitalRequestRow[]>();
-          if (Array.isArray(invReqs)) {
-            for (const row of invReqs as CapitalRequestRow[]) {
-              const list = mapByUser.get(row.user_id) || [];
-              list.push(row);
-              mapByUser.set(row.user_id, list);
-            }
-          }
-
-          const buckets: Array<{ id: string; txs: NormalizedTx[] }> = [];
-          for (const p of invProfs as ProfileMetaRow[]) {
-            const rows = mapByUser.get(p.id) || [];
-            if (rows.length > 0) {
-              buckets.push({
-                id: p.id,
-                txs: rows.map((r) => ({
-                  id: r.id,
-                  type: r.request_type,
-                  amount: Number(r.settled_amount ?? r.amount) || 0,
-                  date: normalizeDateIso(r.settled_date || r.replay_date),
-                  unitPrice: Number(r.settled_unit_price ?? r.unit_price) || 1,
-                  afterTradeNum: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
-                  createdAt: r.created_at || '',
-                })),
-              });
-            } else if (Number(p.initial_capital) > 0) {
-              buckets.push({
-                id: p.id,
-                txs: [
-                  {
-                    id: `init-${p.id}`,
-                    type: 'deposit',
-                    amount: Number(p.initial_capital),
-                    date: normalizeDateIso(p.investment_start_date) || effectiveReplayDate,
-                    unitPrice: Number(p.investment_unit_price) > 0 ? Number(p.investment_unit_price) : 1,
-                    afterTradeNum: Number(p.investment_after_trade_num) || 0,
-                    createdAt: '',
-                  },
-                ],
-              });
-            }
-          }
-          setPooledBuckets(buckets);
-        } else {
-          setPooledBuckets([]);
+        if (isMissingTableError(reqRes.error)) {
+          setTableMissing(true);
+          setRequests([]);
+        } else if (!reqRes.error && Array.isArray(reqRes.data)) {
+          setTableMissing(false);
+          setRequests(reqRes.data as CapitalRequestRow[]);
         }
+
+        const activeClients = (!clientRes.error && Array.isArray(clientRes.data)
+          ? clientRes.data
+          : []) as ProfileMetaRow[];
+
+        const options: ClientOption[] = activeClients.map((c) => {
+          const email = (c.email || '').trim();
+          const name = c.name?.trim() || email.split('@')[0] || 'Client';
+          return {
+            id: c.id,
+            name,
+            email,
+            client_type: c.client_type === 'investor' ? 'investor' : 'viewer',
+          };
+        });
+        setAllClients(options);
+        setSelectedClientId((prev) => {
+          if (prev && options.some((o) => o.id === prev)) return prev;
+          const firstViewer = options.find((o) => o.client_type === 'viewer');
+          return firstViewer?.id || options[0]?.id || '';
+        });
+
+        const approvedRows = (!reqRes.error && Array.isArray(reqRes.data)
+          ? (reqRes.data as CapitalRequestRow[])
+          : []
+        ).filter((r) => r.status === 'approved');
+
+        const mapByUser = new Map<string, CapitalRequestRow[]>();
+        for (const row of approvedRows) {
+          const list = mapByUser.get(row.user_id) || [];
+          list.push(row);
+          mapByUser.set(row.user_id, list);
+        }
+
+        const investorProfs = activeClients.filter((c) => c.client_type === 'investor');
+        const buckets: Array<{ id: string; txs: NormalizedTx[] }> = [];
+        for (const p of investorProfs) {
+          const rows = mapByUser.get(p.id) || [];
+          if (rows.length > 0) {
+            buckets.push({
+              id: p.id,
+              txs: rows.map((r) => ({
+                id: r.id,
+                type: r.request_type,
+                amount: Number(r.settled_amount ?? r.amount) || 0,
+                date: normalizeDateIso(r.settled_date || r.replay_date),
+                unitPrice: Number(r.settled_unit_price ?? r.unit_price) || 1,
+                afterTradeNum: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
+                createdAt: r.created_at || '',
+              })),
+            });
+          } else if (Number(p.initial_capital) > 0) {
+            buckets.push({
+              id: p.id,
+              txs: [
+                {
+                  id: `init-${p.id}`,
+                  type: 'deposit',
+                  amount: Number(p.initial_capital),
+                  date: normalizeDateIso(p.investment_start_date) || effectiveReplayDate,
+                  unitPrice: Number(p.investment_unit_price) > 0 ? Number(p.investment_unit_price) : 1,
+                  afterTradeNum: Number(p.investment_after_trade_num) || 0,
+                  createdAt: '',
+                },
+              ],
+            });
+          }
+        }
+        setPooledBuckets(buckets);
       } else {
+        setAllClients([]);
+        setSelectedClientId('');
         setPooledBuckets([]);
+
+        const { data: reqData, error: reqErr } = await supabase
+          .from('capital_requests')
+          .select('*')
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false });
+
+        if (isMissingTableError(reqErr)) {
+          setTableMissing(true);
+          setRequests([]);
+        } else if (!reqErr && Array.isArray(reqData)) {
+          setTableMissing(false);
+          setRequests(reqData as CapitalRequestRow[]);
+        }
       }
     } finally {
       setLoading(false);
@@ -571,7 +618,7 @@ export default function WithdrawInvestTab({
       const startIso =
         normalizeDateIso(strategyStartDate) ||
         (equityCurve.length > 0 ? normalizeDateIso(equityCurve[0].date) : '');
-      const monthsElapsed = computeCompletedMonths(startIso, effectiveReplayDate);
+      const monthsElapsed = hasCurveDate ? computeCompletedMonths(startIso, effectiveReplayDate) : 0;
 
       return {
         mode: 'admin_pooled' as const,
@@ -593,11 +640,9 @@ export default function WithdrawInvestTab({
     if (isInvestor) {
       const sim = simulateInvestorLedger(safeBasePrincipal, equityCurve, personalApprovedTxs);
       if (sim) {
-        const refDate =
-          effectiveReplayDate >= sim.firstDepositDate
-            ? effectiveReplayDate
-            : new Date().toISOString().slice(0, 10);
-        const monthsElapsed = computeCompletedMonths(sim.firstDepositDate, refDate);
+        const refDate = hasCurveDate ? effectiveReplayDate : '';
+        const monthsElapsed =
+          refDate ? computeCompletedMonths(sim.firstDepositDate, refDate) : 0;
         return {
           mode: 'investor' as const,
           initialPrincipal: sim.initialPrincipal,
@@ -610,7 +655,8 @@ export default function WithdrawInvestTab({
           startDate: sim.firstDepositDate,
           monthsElapsed,
           unlockDate: addMonthsIso(sim.firstDepositDate, LOCK_MONTHS),
-          isUnlocked: monthsElapsed >= LOCK_MONTHS && sim.currentValue > 0,
+          isUnlocked:
+            isSynced && hasCurveDate && monthsElapsed >= LOCK_MONTHS && sim.currentValue > 0,
           curve: sim.curveOut,
         };
       }
@@ -634,6 +680,8 @@ export default function WithdrawInvestTab({
   }, [
     isAdmin,
     isInvestor,
+    isSynced,
+    hasCurveDate,
     pooledBuckets,
     safeBasePrincipal,
     equityCurve,
@@ -647,11 +695,20 @@ export default function WithdrawInvestTab({
   const fullWithdrawAmount = Math.round(ledger.currentValue * 100) / 100;
   const lockPct = Math.min(100, Math.round((ledger.monthsElapsed / LOCK_MONTHS) * 100));
 
-  const pendingWithdrawExists = requests.some(
-    (r) =>
-      r.status === 'pending' &&
-      (r.request_type === 'withdraw_20' || r.request_type === 'withdraw_all')
-  );
+  const pendingWithdrawExists =
+    !isAdmin &&
+    requests.some(
+      (r) =>
+        r.status === 'pending' &&
+        (r.request_type === 'withdraw_20' || r.request_type === 'withdraw_all')
+    );
+
+  // Clear stale withdrawal confirmation prompts whenever the account is locked or ineligible
+  useEffect(() => {
+    if (pendingAction && (isAdmin || !isInvestor || !ledger.isUnlocked || pendingWithdrawExists)) {
+      setPendingAction(null);
+    }
+  }, [pendingAction, isAdmin, isInvestor, ledger.isUnlocked, pendingWithdrawExists]);
 
   const activityFeed = useMemo<DisplayFeedItem[]>(() => {
     const items: DisplayFeedItem[] = [];
@@ -749,27 +806,55 @@ export default function WithdrawInvestTab({
 
   const submitRequest = async (type: RequestType, amount: number): Promise<boolean> => {
     setNotice(null);
-    if (isAdmin) {
-      setNotice({
-        kind: 'error',
-        text: 'Admin view displays pooled fund capital. Submit deposits or withdrawals from a Client account.',
-      });
-      return false;
-    }
-    if (!userId) {
-      setNotice({ kind: 'error', text: 'Your session is still loading. Please try again.' });
-      return false;
-    }
     if (!Number.isFinite(amount) || amount <= 0) {
       setNotice({ kind: 'error', text: 'Please enter a valid dollar amount greater than $0.' });
       return false;
     }
 
+    let targetUserId = userId;
+    let targetEmail = userEmail;
+    let shouldMarkInitial = false;
+
+    if (isAdmin) {
+      if (type !== 'deposit') {
+        setNotice({
+          kind: 'error',
+          text: 'Withdrawals are disabled inside the Admin pooled overview.',
+        });
+        return false;
+      }
+      if (!selectedClient) {
+        setNotice({
+          kind: 'error',
+          text: 'Please select a client account before submitting an investment request.',
+        });
+        return false;
+      }
+      targetUserId = selectedClient.id;
+      targetEmail = selectedClient.email;
+      shouldMarkInitial = selectedClient.client_type !== 'investor';
+    } else {
+      if (!userId) {
+        setNotice({ kind: 'error', text: 'Your session is still loading. Please try again.' });
+        return false;
+      }
+      if (type === 'deposit') {
+        shouldMarkInitial = !isInvestor;
+      } else if (!isInvestor || !ledger.isUnlocked) {
+        setPendingAction(null);
+        setNotice({
+          kind: 'error',
+          text: 'Withdrawals are locked until the 12-month holding period is complete.',
+        });
+        return false;
+      }
+    }
+
     setSubmitting(true);
     try {
       const payloadBase = {
-        user_id: userId,
-        user_email: userEmail,
+        user_id: targetUserId,
+        user_email: targetEmail,
         request_type: type,
         amount: Math.round(amount * 100) / 100,
         replay_date: effectiveReplayDate,
@@ -778,7 +863,6 @@ export default function WithdrawInvestTab({
         status: 'pending' as const,
       };
 
-      const shouldMarkInitial = type === 'deposit' && !isInvestor;
       let { error } = await supabase.from('capital_requests').insert({
         ...payloadBase,
         ...(shouldMarkInitial ? { is_initial: true } : {}),
@@ -806,10 +890,11 @@ export default function WithdrawInvestTab({
       onCapitalUpdated?.();
       setNotice({
         kind: 'success',
-        text:
-          type === 'deposit'
-            ? `${formatCurrency(amount)} investment request sent to the Admin Approval Queue.`
-            : `${requestTypeLabel(type)} request (${formatCurrency(amount)}) sent to the Admin Approval Queue.`,
+        text: isAdmin
+          ? `${formatCurrency(amount)} investment request for ${targetEmail} sent to the Admin Approval Queue.`
+          : type === 'deposit'
+          ? `${formatCurrency(amount)} investment request sent to the Admin Approval Queue.`
+          : `${requestTypeLabel(type)} request (${formatCurrency(amount)}) sent to the Admin Approval Queue.`,
       });
       return true;
     } finally {
@@ -829,6 +914,14 @@ export default function WithdrawInvestTab({
   };
 
   const handleConfirmWithdrawal = async (type: 'withdraw_20' | 'withdraw_all') => {
+    if (isAdmin || !isInvestor || !ledger.isUnlocked) {
+      setPendingAction(null);
+      setNotice({
+        kind: 'error',
+        text: 'Withdrawals are locked until the 12-month holding period is complete.',
+      });
+      return;
+    }
     const amt = type === 'withdraw_20' ? partialWithdrawAmount : fullWithdrawAmount;
     const ok = await submitRequest(type, amt);
     if (ok) setPendingAction(null);
@@ -854,6 +947,25 @@ export default function WithdrawInvestTab({
       setCancellingId(null);
     }
   };
+
+  const depositDisabled = submitting || (isAdmin && allClients.length === 0);
+  const depositHeading = isAdmin
+    ? 'Start Investing (For Client)'
+    : isInvestor
+    ? 'Increase Your Investment'
+    : 'Start Investing';
+  const depositButtonLabel = submitting
+    ? 'Submitting...'
+    : isAdmin
+    ? selectedClient?.client_type === 'investor'
+      ? '+ Add Investment'
+      : '+ Request Start'
+    : isInvestor
+    ? '+ Add Investment'
+    : '+ Request Start';
+
+  const showPendingConfirm =
+    Boolean(pendingAction) && !isAdmin && isInvestor && ledger.isUnlocked && !pendingWithdrawExists;
 
   const activeMiniPt =
     hoveredIdx !== null && miniChart.mapped[hoveredIdx]
@@ -1020,7 +1132,7 @@ export default function WithdrawInvestTab({
 
       {/* Main Split Grid: Deposit + Withdraw */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        {/* Left: Increase Your Investment */}
+        {/* Left: Start Investing / Increase Your Investment (open for Viewer, Investor, and Admin) */}
         <form
           onSubmit={handleDepositSubmit}
           className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-5"
@@ -1033,16 +1145,41 @@ export default function WithdrawInvestTab({
                 </svg>
               </div>
               <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  {isInvestor ? 'Increase Your Investment' : 'Start Investing'}
-                </h2>
+                <h2 className="text-base font-bold text-slate-900">{depositHeading}</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {isAdmin
-                    ? 'Switch to a client account to submit capital requests.'
+                    ? 'Submit a capital request for a client or viewer account to keep Our Capital intact.'
                     : 'Request to add capital to grow your proportional share of strategy profits.'}
                 </p>
               </div>
             </div>
+
+            {isAdmin && (
+              <div>
+                <label htmlFor="ql-admin-target-client" className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Select Client Account
+                </label>
+                {allClients.length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                    No active client accounts found yet.
+                  </p>
+                ) : (
+                  <select
+                    id="ql-admin-target-client"
+                    value={selectedClientId}
+                    onChange={(e) => setSelectedClientId(e.target.value)}
+                    disabled={submitting}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 disabled:bg-slate-50"
+                  >
+                    {allClients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.email}) — {c.client_type === 'investor' ? 'Investor' : 'Viewer'}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
 
             <div>
               <label htmlFor="ql-deposit-input" className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -1058,19 +1195,19 @@ export default function WithdrawInvestTab({
                     type="number"
                     min="1"
                     step="any"
-                    disabled={isAdmin || submitting}
+                    disabled={depositDisabled}
                     value={depositInput}
                     onChange={(e) => setDepositInput(e.target.value)}
-                    placeholder="e.g. 5000"
+                    placeholder="e.g. 1000"
                     className="w-full rounded-lg border border-slate-300 bg-white py-2.5 pl-8 pr-3 font-mono text-sm font-semibold text-slate-900 focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20 disabled:bg-slate-50"
                   />
                 </div>
                 <button
                   type="submit"
-                  disabled={isAdmin || submitting}
+                  disabled={depositDisabled}
                   className="rounded-lg bg-[#0F766E] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#115E59] disabled:opacity-50 whitespace-nowrap"
                 >
-                  {submitting ? 'Submitting...' : isInvestor ? '+ Add Investment' : '+ Request Start'}
+                  {depositButtonLabel}
                 </button>
               </div>
             </div>
@@ -1084,7 +1221,7 @@ export default function WithdrawInvestTab({
                   <button
                     key={amt}
                     type="button"
-                    disabled={isAdmin || submitting}
+                    disabled={depositDisabled}
                     onClick={() => setDepositInput(String(amt))}
                     className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs font-semibold text-slate-700 transition hover:border-[#0F766E] hover:bg-teal-50 hover:text-[#0F766E] disabled:opacity-50"
                   >
@@ -1096,7 +1233,7 @@ export default function WithdrawInvestTab({
           </div>
 
           <p className="border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-            Requests go to the Admin Approval Queue. New deposits enter at the approved unit price ({currentUnitPrice.toFixed(4)} current) so prior strategy gains are never distorted.
+            Requests go to the Admin Approval Queue. New deposits enter at the approved unit price ({currentUnitPrice.toFixed(4)} current) so prior strategy gains are preserved.
           </p>
         </form>
 
@@ -1163,7 +1300,7 @@ export default function WithdrawInvestTab({
               </div>
             </div>
 
-            {pendingAction ? (
+            {showPendingConfirm && pendingAction ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-3">
                 <p className="text-xs font-bold text-slate-900">
                   {pendingAction === 'withdraw_20'
@@ -1194,7 +1331,9 @@ export default function WithdrawInvestTab({
                 <button
                   type="button"
                   disabled={isAdmin || !ledger.isUnlocked || pendingWithdrawExists || submitting}
-                  onClick={() => setPendingAction('withdraw_20')}
+                  onClick={() => {
+                    if (!isAdmin && isInvestor && ledger.isUnlocked) setPendingAction('withdraw_20');
+                  }}
                   className="rounded-lg border border-teal-200 bg-teal-50/70 px-4 py-3 text-left transition hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="block text-xs font-bold text-[#0F766E]">Withdraw 20%</span>
@@ -1205,7 +1344,9 @@ export default function WithdrawInvestTab({
                 <button
                   type="button"
                   disabled={isAdmin || !ledger.isUnlocked || pendingWithdrawExists || submitting}
-                  onClick={() => setPendingAction('withdraw_all')}
+                  onClick={() => {
+                    if (!isAdmin && isInvestor && ledger.isUnlocked) setPendingAction('withdraw_all');
+                  }}
                   className="rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-3 text-left transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="block text-xs font-bold text-rose-700">Withdraw 100%</span>
@@ -1346,12 +1487,15 @@ export default function WithdrawInvestTab({
       {/* Capital Request History Table */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
         <div className="border-b border-slate-100 px-5 py-3.5">
-          <h3 className="text-sm font-bold text-slate-900">Your Capital Requests</h3>
+          <h3 className="text-sm font-bold text-slate-900">
+            {isAdmin ? 'All Capital Requests' : 'Your Capital Requests'}
+          </h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500 whitespace-nowrap">
+                {isAdmin && <th className="py-3 px-4">Client</th>}
                 <th className="py-3 px-4">Type</th>
                 <th className="py-3 px-4">Amount</th>
                 <th className="py-3 px-4">Date</th>
@@ -1362,19 +1506,24 @@ export default function WithdrawInvestTab({
             <tbody className="divide-y divide-slate-100 text-xs">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                  <td colSpan={isAdmin ? 6 : 5} className="py-6 text-center text-slate-400">
                     Loading requests...
                   </td>
                 </tr>
               ) : requests.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                  <td colSpan={isAdmin ? 6 : 5} className="py-6 text-center text-slate-400">
                     No deposit or withdrawal requests submitted yet.
                   </td>
                 </tr>
               ) : (
                 requests.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-50/70">
+                    {isAdmin && (
+                      <td className="py-3 px-4 font-mono text-slate-700 whitespace-nowrap">
+                        {r.user_email}
+                      </td>
+                    )}
                     <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
                       {requestTypeLabel(r.request_type)}
                     </td>
