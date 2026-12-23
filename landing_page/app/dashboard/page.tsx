@@ -82,6 +82,157 @@ function fmtKpiUsd(val: number, signed = false): string {
   return body;
 }
 
+interface PooledInvestorBucket {
+  id: string;
+  txs: Array<{
+    request_type: 'deposit' | 'withdraw_20' | 'withdraw_all';
+    amount: number;
+    date: string;
+    unit_price: number;
+    after_trade_num: number;
+    created_at: string;
+  }>;
+}
+
+function buildInvestorSeries(
+  basePrincipal: number,
+  rawCurve: EquityPoint[],
+  txList: PooledInvestorBucket['txs']
+) {
+  if (txList.length === 0) return null;
+  const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
+  const sortedTxs = [...txList].sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    if (a.after_trade_num !== b.after_trade_num) return a.after_trade_num - b.after_trade_num;
+    return a.created_at.localeCompare(b.created_at);
+  });
+
+  let txIdx = 0;
+  let units = 0;
+  let totalDeposited = 0;
+  let totalWithdrawn = 0;
+  let prevValue: number | null = null;
+  const curveOut: EquityPoint[] = [];
+  const curveByIdx = new Map<number, { balance: number; pnl: number }>();
+
+  const applyTx = (tx: PooledInvestorBucket['txs'][number], currentUp: number) => {
+    const up = tx.unit_price > 0 ? tx.unit_price : currentUp > 0 ? currentUp : 1;
+    const amt = tx.amount;
+    if (tx.request_type === 'deposit' && amt > 0) {
+      units += amt / up;
+      totalDeposited += amt;
+      prevValue = prevValue !== null ? prevValue + amt : units * up;
+    } else if (tx.request_type === 'withdraw_20') {
+      const curVal = units * up;
+      const payout = Math.min(amt > 0 ? amt : curVal * 0.2, curVal);
+      units = Math.max(0, units - payout / up);
+      totalWithdrawn += payout;
+      if (prevValue !== null) prevValue = Math.max(0, prevValue - payout);
+    } else if (tx.request_type === 'withdraw_all') {
+      const payout = units * up;
+      units = 0;
+      totalWithdrawn += payout;
+      if (prevValue !== null) prevValue = 0;
+    }
+  };
+
+  const txReadyBeforePoint = (tx: PooledInvestorBucket['txs'][number], pt: EquityPoint): boolean => {
+    const ptDate = normalizeDateStr(pt.date || pt.label);
+    if (tx.after_trade_num > 0) return pt.trade_num > tx.after_trade_num;
+    if (tx.date && ptDate) return tx.date <= ptDate;
+    return true;
+  };
+
+  for (let i = 0; i < rawCurve.length; i++) {
+    const pt = rawCurve[i];
+    const ptUp = pt.balance / safeBase;
+    while (txIdx < sortedTxs.length && txReadyBeforePoint(sortedTxs[txIdx], pt)) {
+      applyTx(sortedTxs[txIdx], ptUp);
+      txIdx += 1;
+    }
+    if (totalDeposited <= 0) continue;
+
+    const curVal = Math.round(Math.max(0, units * ptUp) * 100) / 100;
+    const tradePnl = Math.round((curVal - (prevValue !== null ? prevValue : curVal)) * 100) / 100;
+    const cumPnl = curVal + totalWithdrawn - totalDeposited;
+    const roiPct = totalDeposited > 0 ? Math.round((cumPnl / totalDeposited) * 10000) / 100 : 0;
+
+    curveByIdx.set(i, { balance: curVal, pnl: tradePnl });
+    curveOut.push({
+      trade_num: pt.trade_num,
+      label: pt.label,
+      date: pt.date,
+      balance: curVal,
+      pnl: tradePnl,
+      roi_pct: roiPct,
+    });
+    prevValue = curVal;
+  }
+
+  const hasPostEntryCurve = curveOut.length > 0;
+  let postCashDelta = 0;
+  const lastUp = rawCurve.length > 0 ? rawCurve[rawCurve.length - 1].balance / safeBase : 1;
+  while (txIdx < sortedTxs.length) {
+    const tx = sortedTxs[txIdx];
+    if (tx.request_type === 'deposit' && tx.amount > 0) {
+      postCashDelta += tx.amount;
+    } else if (tx.request_type === 'withdraw_20') {
+      const curEst = hasPostEntryCurve ? curveOut[curveOut.length - 1].balance + postCashDelta : 0;
+      postCashDelta -= Math.min(tx.amount > 0 ? tx.amount : curEst * 0.2, curEst);
+    } else if (tx.request_type === 'withdraw_all') {
+      postCashDelta = hasPostEntryCurve ? -curveOut[curveOut.length - 1].balance : 0;
+    }
+    applyTx(tx, lastUp);
+    txIdx += 1;
+  }
+
+  if (totalDeposited <= 0) return null;
+
+  const netInvested = Math.round(Math.max(0, totalDeposited - totalWithdrawn) * 100) / 100;
+  let endBalance = netInvested;
+  let netRealizedPnl = 0;
+  let totalRoiNum = 0;
+
+  if (!hasPostEntryCurve) {
+    const lastTx = sortedTxs[sortedTxs.length - 1];
+    const entryDate = lastTx.date || new Date().toISOString().slice(0, 10);
+    curveOut.push({
+      trade_num: lastTx.after_trade_num || 0,
+      label: entryDate,
+      date: entryDate,
+      balance: endBalance,
+      pnl: 0,
+      roi_pct: 0,
+    });
+  } else {
+    const firstPt = curveOut[0];
+    if (firstPt.pnl !== 0 && firstPt.balance - firstPt.pnl > 0) {
+      const anchorBal = Math.round((firstPt.balance - firstPt.pnl) * 100) / 100;
+      const anchorDate = sortedTxs[0].date || firstPt.date;
+      curveOut.unshift({
+        trade_num: Math.max(0, firstPt.trade_num - 1),
+        label: anchorDate || 'Start',
+        date: anchorDate,
+        balance: anchorBal,
+        pnl: 0,
+        roi_pct: 0,
+      });
+    }
+    endBalance = Math.round(Math.max(0, curveOut[curveOut.length - 1].balance + postCashDelta) * 100) / 100;
+    netRealizedPnl = Math.round((endBalance + totalWithdrawn - totalDeposited) * 100) / 100;
+    totalRoiNum = totalDeposited > 0 ? Math.round((netRealizedPnl / totalDeposited) * 10000) / 100 : 0;
+  }
+
+  return {
+    netInvested,
+    endBalance,
+    netRealizedPnl,
+    totalRoiNum,
+    curveOut,
+    curveByIdx,
+  };
+}
+
 // --- Types: Module 03 Supabase Distributed Reports ---
 interface DistributedReport {
   id: string;
@@ -173,6 +324,8 @@ export default function UnifiedClientPortal() {
   const [initialCapital, setInitialCapital] = useState<number>(0);
   const [investorMeta, setInvestorMeta] = useState<InvestorMeta>({ startDate: null, unitPrice: 1, afterTradeNum: 0 });
   const [approvedCapitalTxs, setApprovedCapitalTxs] = useState<ApprovedCapitalTx[]>([]);
+  const [profileLoaded, setProfileLoaded] = useState<boolean>(false);
+  const [pooledInvestors, setPooledInvestors] = useState<PooledInvestorBucket[]>([]);
   const [portfolioData, setPortfolioData] = useState<PortfolioData | null>(null);
 
   // --- Dynamic Equity Curve Filter States ---
@@ -259,7 +412,7 @@ export default function UnifiedClientPortal() {
     };
   }, [router, supabase]);
 
-  // 1b. Refresh Investor Profile & Approved Capital Requests
+  // 1b. Refresh Investor Profile, Approved Transactions & Admin Pooled Investors
   const fetchInvestorContext = useCallback(async () => {
     if (!userId) return;
 
@@ -271,8 +424,10 @@ export default function UnifiedClientPortal() {
       .eq('id', userId)
       .single();
 
+    const isAdminUser = profData?.role === 'admin';
+
     if (!profErr && profData) {
-      if (profData.role === 'admin') setUserRole('admin');
+      if (isAdminUser) setUserRole('admin');
       if (profData.name) setUserName(profData.name);
       setClientType(profData.client_type === 'investor' ? 'investor' : 'viewer');
       setInitialCapital(Number(profData.initial_capital) || 0);
@@ -282,7 +437,80 @@ export default function UnifiedClientPortal() {
         afterTradeNum: Number(profData.investment_after_trade_num) || 0,
       });
     }
+    setProfileLoaded(true);
 
+    if (isAdminUser) {
+      // Admin ("Our Capital" view): keep base strategy untouched + add active non-admin Investors
+      setApprovedCapitalTxs([]);
+      const { data: invProfiles, error: invProfErr } = await supabase
+        .from('profiles')
+        .select(
+          'id, role, status, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
+        )
+        .neq('role', 'admin')
+        .eq('client_type', 'investor')
+        .or('status.is.null,status.neq.left');
+
+      if (!invProfErr && Array.isArray(invProfiles) && invProfiles.length > 0) {
+        const invIds = invProfiles.map((p) => p.id);
+        const { data: invReqs, error: invReqErr } = await supabase
+          .from('capital_requests')
+          .select(
+            'id, user_id, request_type, amount, replay_date, unit_price, after_trade_num, status, settled_date, settled_unit_price, settled_after_trade_num, settled_amount, created_at'
+          )
+          .in('user_id', invIds)
+          .eq('status', 'approved')
+          .order('created_at', { ascending: true });
+
+        const reqsByUser = new Map<string, ApprovedCapitalTx[]>();
+        if (!invReqErr && Array.isArray(invReqs)) {
+          for (const r of invReqs as Array<ApprovedCapitalTx & { user_id: string }>) {
+            const list = reqsByUser.get(r.user_id) || [];
+            list.push(r);
+            reqsByUser.set(r.user_id, list);
+          }
+        }
+
+        const buckets: PooledInvestorBucket[] = [];
+        for (const p of invProfiles) {
+          const userReqs = reqsByUser.get(p.id) || [];
+          if (userReqs.length > 0) {
+            buckets.push({
+              id: p.id,
+              txs: userReqs.map((r) => ({
+                request_type: r.request_type,
+                amount: Number(r.settled_amount ?? r.amount) || 0,
+                date: r.settled_date || r.replay_date || '',
+                unit_price: Number(r.settled_unit_price ?? r.unit_price) || 1,
+                after_trade_num: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
+                created_at: r.created_at || '',
+              })),
+            });
+          } else if (Number(p.initial_capital) > 0) {
+            buckets.push({
+              id: p.id,
+              txs: [
+                {
+                  request_type: 'deposit',
+                  amount: Number(p.initial_capital),
+                  date: p.investment_start_date || '',
+                  unit_price: Number(p.investment_unit_price) > 0 ? Number(p.investment_unit_price) : 1,
+                  after_trade_num: Number(p.investment_after_trade_num) || 0,
+                  created_at: '',
+                },
+              ],
+            });
+          }
+        }
+        setPooledInvestors(buckets);
+      } else {
+        setPooledInvestors([]);
+      }
+      return;
+    }
+
+    // Non-admin client: only load their own approved ledger rows
+    setPooledInvestors([]);
     const { data: reqData, error: reqErr } = await supabase
       .from('capital_requests')
       .select(
@@ -472,181 +700,144 @@ export default function UnifiedClientPortal() {
   const rollingTrades = useMemo(() => portfolioData?.rolling_trades || [], [portfolioData]);
   const rawCurve = useMemo(() => portfolioData?.equity_curve || [], [portfolioData]);
 
-  // --- Personal Investor Portfolio Scaling (Viewers stay on master benchmark) ---
-  const personalPortfolio = useMemo(() => {
-    if (clientType !== 'investor') return null;
-
-    const normalizedTxs =
-      approvedCapitalTxs.length > 0
-        ? approvedCapitalTxs.map((r) => ({
-            request_type: r.request_type,
-            amount: Number(r.settled_amount ?? r.amount) || 0,
-            date: r.settled_date || r.replay_date || '',
-            unit_price: Number(r.settled_unit_price ?? r.unit_price) || 1,
-            after_trade_num: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
-            created_at: r.created_at || '',
-          }))
-        : initialCapital > 0
-        ? [
-            {
-              request_type: 'deposit' as const,
-              amount: initialCapital,
-              date: investorMeta.startDate || '',
-              unit_price: investorMeta.unitPrice > 0 ? investorMeta.unitPrice : 1,
-              after_trade_num: investorMeta.afterTradeNum || 0,
-              created_at: '',
-            },
-          ]
-        : [];
-
-    if (normalizedTxs.length === 0) return null;
-
-    const sortedTxs = [...normalizedTxs].sort((a, b) => {
-      if (a.date !== b.date) return a.date.localeCompare(b.date);
-      if (a.after_trade_num !== b.after_trade_num) return a.after_trade_num - b.after_trade_num;
-      return a.created_at.localeCompare(b.created_at);
-    });
-
+  // --- Personal Investor Isolation & Admin Pooled "Our Capital + Investors" View ---
+  const portfolioView = useMemo(() => {
     const basePrincipal = pKpis?.invested_capital_num || 100000;
-    let txIdx = 0;
-    let units = 0;
-    let totalDeposited = 0;
-    let totalWithdrawn = 0;
-    let prevValue: number | null = null;
-    const curveOut: EquityPoint[] = [];
 
-    const applyTx = (tx: (typeof sortedTxs)[number], currentUp: number) => {
-      const up = tx.unit_price > 0 ? tx.unit_price : currentUp > 0 ? currentUp : 1;
-      const amt = tx.amount;
-      if (tx.request_type === 'deposit' && amt > 0) {
-        units += amt / up;
-        totalDeposited += amt;
-        prevValue = prevValue !== null ? prevValue + amt : units * up;
-      } else if (tx.request_type === 'withdraw_20') {
-        const curVal = units * up;
-        const payout = Math.min(amt > 0 ? amt : curVal * 0.2, curVal);
-        units = Math.max(0, units - payout / up);
-        totalWithdrawn += payout;
-        if (prevValue !== null) prevValue = Math.max(0, prevValue - payout);
-      } else if (tx.request_type === 'withdraw_all') {
-        const payout = units * up;
-        units = 0;
-        totalWithdrawn += payout;
-        if (prevValue !== null) prevValue = 0;
+    // 1. Non-admin active Investor -> ONLY their own capital and performance
+    if (profileLoaded && userRole !== 'admin' && clientType === 'investor') {
+      const txList: PooledInvestorBucket['txs'] =
+        approvedCapitalTxs.length > 0
+          ? approvedCapitalTxs.map((r) => ({
+              request_type: r.request_type,
+              amount: Number(r.settled_amount ?? r.amount) || 0,
+              date: r.settled_date || r.replay_date || '',
+              unit_price: Number(r.settled_unit_price ?? r.unit_price) || 1,
+              after_trade_num: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
+              created_at: r.created_at || '',
+            }))
+          : initialCapital > 0
+          ? [
+              {
+                request_type: 'deposit',
+                amount: initialCapital,
+                date: investorMeta.startDate || '',
+                unit_price: investorMeta.unitPrice > 0 ? investorMeta.unitPrice : 1,
+                after_trade_num: investorMeta.afterTradeNum || 0,
+                created_at: '',
+              },
+            ]
+          : [];
+
+      const res = buildInvestorSeries(basePrincipal, rawCurve, txList);
+      if (res) {
+        const kpis: PortfolioKPIs = {
+          invested_capital: fmtKpiUsd(res.netInvested, false),
+          invested_capital_num: res.netInvested,
+          current_balance: fmtKpiUsd(res.endBalance, false),
+          current_balance_exact: `$${res.endBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          current_balance_num: res.endBalance,
+          net_realized_pnl: fmtKpiUsd(res.netRealizedPnl, true),
+          net_realized_pnl_exact: `${res.netRealizedPnl >= 0 ? '+' : '-'}$${Math.abs(res.netRealizedPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          net_realized_pnl_num: res.netRealizedPnl,
+          total_roi_pct: `${res.totalRoiNum >= 0 ? '+' : ''}${res.totalRoiNum.toFixed(2)}%`,
+          total_roi_num: res.totalRoiNum,
+        };
+        return {
+          mode: 'personal' as const,
+          kpis,
+          curve: res.curveOut,
+          baselineVal: res.netInvested || 1000,
+          subtitle: 'Your personal principal invested.',
+        };
       }
-    };
-
-    const txReadyBeforePoint = (tx: (typeof sortedTxs)[number], pt: EquityPoint): boolean => {
-      const ptDate = normalizeDateStr(pt.date || pt.label);
-      if (tx.after_trade_num > 0) {
-        return pt.trade_num > tx.after_trade_num;
-      }
-      if (tx.date && ptDate) {
-        return tx.date <= ptDate;
-      }
-      return true;
-    };
-
-    for (const pt of rawCurve) {
-      const ptUp = pt.balance / basePrincipal;
-      while (txIdx < sortedTxs.length && txReadyBeforePoint(sortedTxs[txIdx], pt)) {
-        applyTx(sortedTxs[txIdx], ptUp);
-        txIdx += 1;
-      }
-      if (totalDeposited <= 0) continue;
-
-      const curVal = Math.round(Math.max(0, units * ptUp) * 100) / 100;
-      const tradePnl = Math.round((curVal - (prevValue !== null ? prevValue : curVal)) * 100) / 100;
-      const cumPnl = curVal + totalWithdrawn - totalDeposited;
-      const roiPct = totalDeposited > 0 ? Math.round((cumPnl / totalDeposited) * 10000) / 100 : 0;
-
-      curveOut.push({
-        trade_num: pt.trade_num,
-        label: pt.label,
-        date: pt.date,
-        balance: curVal,
-        pnl: tradePnl,
-        roi_pct: roiPct,
-      });
-      prevValue = curVal;
     }
 
-    const hasPostEntryCurve = curveOut.length > 0;
-    let postCashDelta = 0;
-    const lastUp = rawCurve.length > 0 ? rawCurve[rawCurve.length - 1].balance / basePrincipal : 1;
-    while (txIdx < sortedTxs.length) {
-      const tx = sortedTxs[txIdx];
-      if (tx.request_type === 'deposit' && tx.amount > 0) {
-        postCashDelta += tx.amount;
-      } else if (tx.request_type === 'withdraw_20') {
-        const curEst = hasPostEntryCurve ? curveOut[curveOut.length - 1].balance + postCashDelta : 0;
-        postCashDelta -= Math.min(tx.amount > 0 ? tx.amount : curEst * 0.2, curEst);
-      } else if (tx.request_type === 'withdraw_all') {
-        postCashDelta = hasPostEntryCurve ? -curveOut[curveOut.length - 1].balance : 0;
-      }
-      applyTx(tx, lastUp);
-      txIdx += 1;
-    }
+    // 2. Admin ("Our Capital" view) -> Keep base capital intact + automatically add active Investors
+    if (userRole === 'admin' && pooledInvestors.length > 0) {
+      const invResults = pooledInvestors
+        .map((inv) => buildInvestorSeries(basePrincipal, rawCurve, inv.txs))
+        .filter((r): r is NonNullable<typeof r> => r !== null);
 
-    if (totalDeposited <= 0) return null;
+      if (invResults.length > 0) {
+        const totalInvNet = Math.round(invResults.reduce((s, r) => s + r.netInvested, 0) * 100) / 100;
+        const totalInvEnd = Math.round(invResults.reduce((s, r) => s + r.endBalance, 0) * 100) / 100;
+        const totalInvPnl = Math.round(invResults.reduce((s, r) => s + r.netRealizedPnl, 0) * 100) / 100;
 
-    const netInvested = Math.round(Math.max(0, totalDeposited - totalWithdrawn) * 100) / 100;
-    let endBalance = netInvested;
-    let netRealizedPnl = 0;
-    let totalRoiNum = 0;
+        const houseEnd =
+          rawCurve.length > 0
+            ? rawCurve[rawCurve.length - 1].balance
+            : pKpis?.current_balance_num || basePrincipal;
+        const housePnl = houseEnd - basePrincipal;
 
-    if (!hasPostEntryCurve) {
-      const lastTx = sortedTxs[sortedTxs.length - 1];
-      const entryDate = lastTx.date || new Date().toISOString().slice(0, 10);
-      curveOut.push({
-        trade_num: lastTx.after_trade_num || 0,
-        label: entryDate,
-        date: entryDate,
-        balance: endBalance,
-        pnl: 0,
-        roi_pct: 0,
-      });
-    } else {
-      const firstPt = curveOut[0];
-      if (firstPt.pnl !== 0 && firstPt.balance - firstPt.pnl > 0) {
-        const anchorBal = Math.round((firstPt.balance - firstPt.pnl) * 100) / 100;
-        const anchorDate = sortedTxs[0].date || firstPt.date;
-        curveOut.unshift({
-          trade_num: Math.max(0, firstPt.trade_num - 1),
-          label: anchorDate || 'Start',
-          date: anchorDate,
-          balance: anchorBal,
-          pnl: 0,
-          roi_pct: 0,
+        const pooledInvested = Math.round((basePrincipal + totalInvNet) * 100) / 100;
+        const pooledEnd = Math.round((houseEnd + totalInvEnd) * 100) / 100;
+        const pooledPnl = Math.round((housePnl + totalInvPnl) * 100) / 100;
+        const pooledRoi = pooledInvested > 0 ? Math.round((pooledPnl / pooledInvested) * 10000) / 100 : 0;
+
+        const pooledCurve: EquityPoint[] = rawCurve.map((pt, i) => {
+          let addBal = 0;
+          let addPnl = 0;
+          for (const r of invResults) {
+            const entry = r.curveByIdx.get(i);
+            if (entry) {
+              addBal += entry.balance;
+              addPnl += entry.pnl;
+            }
+          }
+          return {
+            ...pt,
+            balance: Math.round((pt.balance + addBal) * 100) / 100,
+            pnl: Math.round((pt.pnl + addPnl) * 100) / 100,
+          };
         });
+
+        const kpis: PortfolioKPIs = {
+          invested_capital: fmtKpiUsd(pooledInvested, false),
+          invested_capital_num: pooledInvested,
+          current_balance: fmtKpiUsd(pooledEnd, false),
+          current_balance_exact: `$${pooledEnd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          current_balance_num: pooledEnd,
+          net_realized_pnl: fmtKpiUsd(pooledPnl, true),
+          net_realized_pnl_exact: `${pooledPnl >= 0 ? '+' : '-'}$${Math.abs(pooledPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+          net_realized_pnl_num: pooledPnl,
+          total_roi_pct: `${pooledRoi >= 0 ? '+' : ''}${pooledRoi.toFixed(2)}%`,
+          total_roi_num: pooledRoi,
+        };
+
+        return {
+          mode: 'pooled' as const,
+          kpis,
+          curve: pooledCurve,
+          baselineVal: pooledInvested,
+          subtitle: `Our Capital (${fmtKpiUsd(basePrincipal)}) + Investors (${fmtKpiUsd(totalInvNet)})`,
+        };
       }
-      endBalance = Math.round(Math.max(0, curveOut[curveOut.length - 1].balance + postCashDelta) * 100) / 100;
-      netRealizedPnl = Math.round((endBalance + totalWithdrawn - totalDeposited) * 100) / 100;
-      totalRoiNum = totalDeposited > 0 ? Math.round((netRealizedPnl / totalDeposited) * 10000) / 100 : 0;
     }
 
-    const kpis: PortfolioKPIs = {
-      invested_capital: fmtKpiUsd(netInvested, false),
-      invested_capital_num: netInvested,
-      current_balance: fmtKpiUsd(endBalance, false),
-      current_balance_exact: `$${endBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      current_balance_num: endBalance,
-      net_realized_pnl: fmtKpiUsd(netRealizedPnl, true),
-      net_realized_pnl_exact: `${netRealizedPnl >= 0 ? '+' : '-'}$${Math.abs(netRealizedPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      net_realized_pnl_num: netRealizedPnl,
-      total_roi_pct: `${totalRoiNum >= 0 ? '+' : ''}${totalRoiNum.toFixed(2)}%`,
-      total_roi_num: totalRoiNum,
+    // 3. Default (Viewer or Admin with 0 active investors) -> Unchanged Our Capital benchmark
+    return {
+      mode: 'benchmark' as const,
+      kpis: pKpis,
+      curve: rawCurve,
+      baselineVal: basePrincipal,
+      subtitle: 'Our Capital base fund benchmark.',
     };
+  }, [
+    profileLoaded,
+    userRole,
+    clientType,
+    approvedCapitalTxs,
+    initialCapital,
+    investorMeta,
+    pooledInvestors,
+    rawCurve,
+    pKpis,
+  ]);
 
-    return { kpis, curve: curveOut };
-  }, [clientType, approvedCapitalTxs, initialCapital, investorMeta, rawCurve, pKpis?.invested_capital_num]);
-
-  const displayKpis = personalPortfolio ? personalPortfolio.kpis : pKpis;
-  const displayCurve = personalPortfolio ? personalPortfolio.curve : rawCurve;
-  const displayBaselineVal = personalPortfolio
-    ? personalPortfolio.kpis.invested_capital_num || 1000
-    : pKpis?.invested_capital_num || 100000;
-
+  const displayKpis = portfolioView.kpis;
+  const displayCurve = portfolioView.curve;
+  const displayBaselineVal = portfolioView.baselineVal;
 
   // Available date bounds from equity curve
   const availableCurveDates = useMemo(() => {
@@ -875,7 +1066,7 @@ export default function UnifiedClientPortal() {
                     {displayKpis?.invested_capital || '$100,000'}
                   </div>
                 </div>
-                <p className="text-[12px] text-slate-500 leading-snug">Principal deposited by client.</p>
+                <p className="text-[12px] text-slate-500 leading-snug">{portfolioView.subtitle}</p>
               </div>
 
               <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#0284C7] p-5 shadow-sm flex flex-col justify-between">
