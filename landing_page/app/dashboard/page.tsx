@@ -1408,6 +1408,13 @@ export default function UnifiedClientPortal() {
             strategyBalance={(pKpis as unknown as { current_balance_num?: number } | undefined)?.current_balance_num ?? (pKpis?.invested_capital_num || 100000)}
             equityCurve={rawCurve as unknown as CapitalEquityPoint[]}
             isSynced={Boolean(portfolioData)}
+            userRole={userRole}
+            clientType={clientType}
+            initialCapital={initialCapital}
+            investorStartDate={investorMeta.startDate}
+            investorUnitPrice={investorMeta.unitPrice}
+            investorAfterTradeNum={investorMeta.afterTradeNum}
+            onCapitalUpdated={fetchInvestorContext}
           />
         )}
 
