@@ -49,6 +49,39 @@ interface PortfolioData {
   equity_curve: EquityPoint[];
 }
 
+interface ApprovedCapitalTx {
+  id: string;
+  request_type: 'deposit' | 'withdraw_20' | 'withdraw_all';
+  amount: number | string;
+  replay_date: string;
+  unit_price: number | string;
+  after_trade_num: number;
+  status: string;
+  settled_date: string | null;
+  settled_unit_price: number | string | null;
+  settled_after_trade_num: number | null;
+  settled_amount: number | string | null;
+  created_at: string;
+}
+
+interface InvestorMeta {
+  startDate: string | null;
+  unitPrice: number;
+  afterTradeNum: number;
+}
+
+function fmtKpiUsd(val: number, signed = false): string {
+  const abs = Math.abs(val);
+  const decimals = abs < 10000 && !Number.isInteger(abs) ? 2 : 0;
+  const body = `$${abs.toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`;
+  if (val < 0) return `-${body}`;
+  if (signed) return `+${body}`;
+  return body;
+}
+
 // --- Types: Module 03 Supabase Distributed Reports ---
 interface DistributedReport {
   id: string;
@@ -138,6 +171,8 @@ export default function UnifiedClientPortal() {
   const [userName, setUserName] = useState<string>('');
   const [clientType, setClientType] = useState<ClientType>('viewer');
   const [initialCapital, setInitialCapital] = useState<number>(0);
+  const [investorMeta, setInvestorMeta] = useState<InvestorMeta>({ startDate: null, unitPrice: 1, afterTradeNum: 0 });
+  const [approvedCapitalTxs, setApprovedCapitalTxs] = useState<ApprovedCapitalTx[]>([]);
   const [portfolioData, setPortfolioData] = useState<PortfolioData | null>(null);
 
   // --- Dynamic Equity Curve Filter States ---
@@ -223,6 +258,50 @@ export default function UnifiedClientPortal() {
       subscription.unsubscribe();
     };
   }, [router, supabase]);
+
+  // 1b. Refresh Investor Profile & Approved Capital Requests
+  const fetchInvestorContext = useCallback(async () => {
+    if (!userId) return;
+
+    const { data: profData, error: profErr } = await supabase
+      .from('profiles')
+      .select(
+        'role, name, client_type, initial_capital, investment_start_date, investment_unit_price, investment_after_trade_num'
+      )
+      .eq('id', userId)
+      .single();
+
+    if (!profErr && profData) {
+      if (profData.role === 'admin') setUserRole('admin');
+      if (profData.name) setUserName(profData.name);
+      setClientType(profData.client_type === 'investor' ? 'investor' : 'viewer');
+      setInitialCapital(Number(profData.initial_capital) || 0);
+      setInvestorMeta({
+        startDate: profData.investment_start_date || null,
+        unitPrice: Number(profData.investment_unit_price) || 1,
+        afterTradeNum: Number(profData.investment_after_trade_num) || 0,
+      });
+    }
+
+    const { data: reqData, error: reqErr } = await supabase
+      .from('capital_requests')
+      .select(
+        'id, request_type, amount, replay_date, unit_price, after_trade_num, status, settled_date, settled_unit_price, settled_after_trade_num, settled_amount, created_at'
+      )
+      .eq('user_id', userId)
+      .eq('status', 'approved')
+      .order('created_at', { ascending: true });
+
+    if (!reqErr && Array.isArray(reqData)) {
+      setApprovedCapitalTxs(reqData as ApprovedCapitalTx[]);
+    }
+  }, [supabase, userId]);
+
+  useEffect(() => {
+    if (userId) {
+      fetchInvestorContext();
+    }
+  }, [userId, activeTab, fetchInvestorContext]);
 
   // 2. Fetch Assigned Reports from Supabase
   const fetchAssignedReports = useCallback(async () => {
@@ -393,14 +472,190 @@ export default function UnifiedClientPortal() {
   const rollingTrades = useMemo(() => portfolioData?.rolling_trades || [], [portfolioData]);
   const rawCurve = useMemo(() => portfolioData?.equity_curve || [], [portfolioData]);
 
+  // --- Personal Investor Portfolio Scaling (Viewers stay on master benchmark) ---
+  const personalPortfolio = useMemo(() => {
+    if (clientType !== 'investor') return null;
+
+    const normalizedTxs =
+      approvedCapitalTxs.length > 0
+        ? approvedCapitalTxs.map((r) => ({
+            request_type: r.request_type,
+            amount: Number(r.settled_amount ?? r.amount) || 0,
+            date: r.settled_date || r.replay_date || '',
+            unit_price: Number(r.settled_unit_price ?? r.unit_price) || 1,
+            after_trade_num: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
+            created_at: r.created_at || '',
+          }))
+        : initialCapital > 0
+        ? [
+            {
+              request_type: 'deposit' as const,
+              amount: initialCapital,
+              date: investorMeta.startDate || '',
+              unit_price: investorMeta.unitPrice > 0 ? investorMeta.unitPrice : 1,
+              after_trade_num: investorMeta.afterTradeNum || 0,
+              created_at: '',
+            },
+          ]
+        : [];
+
+    if (normalizedTxs.length === 0) return null;
+
+    const sortedTxs = [...normalizedTxs].sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      if (a.after_trade_num !== b.after_trade_num) return a.after_trade_num - b.after_trade_num;
+      return a.created_at.localeCompare(b.created_at);
+    });
+
+    const basePrincipal = pKpis?.invested_capital_num || 100000;
+    let txIdx = 0;
+    let units = 0;
+    let totalDeposited = 0;
+    let totalWithdrawn = 0;
+    let prevValue: number | null = null;
+    const curveOut: EquityPoint[] = [];
+
+    const applyTx = (tx: (typeof sortedTxs)[number], currentUp: number) => {
+      const up = tx.unit_price > 0 ? tx.unit_price : currentUp > 0 ? currentUp : 1;
+      const amt = tx.amount;
+      if (tx.request_type === 'deposit' && amt > 0) {
+        units += amt / up;
+        totalDeposited += amt;
+        prevValue = prevValue !== null ? prevValue + amt : units * up;
+      } else if (tx.request_type === 'withdraw_20') {
+        const curVal = units * up;
+        const payout = Math.min(amt > 0 ? amt : curVal * 0.2, curVal);
+        units = Math.max(0, units - payout / up);
+        totalWithdrawn += payout;
+        if (prevValue !== null) prevValue = Math.max(0, prevValue - payout);
+      } else if (tx.request_type === 'withdraw_all') {
+        const payout = units * up;
+        units = 0;
+        totalWithdrawn += payout;
+        if (prevValue !== null) prevValue = 0;
+      }
+    };
+
+    const txReadyBeforePoint = (tx: (typeof sortedTxs)[number], pt: EquityPoint): boolean => {
+      const ptDate = normalizeDateStr(pt.date || pt.label);
+      if (tx.after_trade_num > 0) {
+        return pt.trade_num > tx.after_trade_num;
+      }
+      if (tx.date && ptDate) {
+        return tx.date <= ptDate;
+      }
+      return true;
+    };
+
+    for (const pt of rawCurve) {
+      const ptUp = pt.balance / basePrincipal;
+      while (txIdx < sortedTxs.length && txReadyBeforePoint(sortedTxs[txIdx], pt)) {
+        applyTx(sortedTxs[txIdx], ptUp);
+        txIdx += 1;
+      }
+      if (totalDeposited <= 0) continue;
+
+      const curVal = Math.round(Math.max(0, units * ptUp) * 100) / 100;
+      const tradePnl = Math.round((curVal - (prevValue !== null ? prevValue : curVal)) * 100) / 100;
+      const cumPnl = curVal + totalWithdrawn - totalDeposited;
+      const roiPct = totalDeposited > 0 ? Math.round((cumPnl / totalDeposited) * 10000) / 100 : 0;
+
+      curveOut.push({
+        trade_num: pt.trade_num,
+        label: pt.label,
+        date: pt.date,
+        balance: curVal,
+        pnl: tradePnl,
+        roi_pct: roiPct,
+      });
+      prevValue = curVal;
+    }
+
+    const hasPostEntryCurve = curveOut.length > 0;
+    let postCashDelta = 0;
+    const lastUp = rawCurve.length > 0 ? rawCurve[rawCurve.length - 1].balance / basePrincipal : 1;
+    while (txIdx < sortedTxs.length) {
+      const tx = sortedTxs[txIdx];
+      if (tx.request_type === 'deposit' && tx.amount > 0) {
+        postCashDelta += tx.amount;
+      } else if (tx.request_type === 'withdraw_20') {
+        const curEst = hasPostEntryCurve ? curveOut[curveOut.length - 1].balance + postCashDelta : 0;
+        postCashDelta -= Math.min(tx.amount > 0 ? tx.amount : curEst * 0.2, curEst);
+      } else if (tx.request_type === 'withdraw_all') {
+        postCashDelta = hasPostEntryCurve ? -curveOut[curveOut.length - 1].balance : 0;
+      }
+      applyTx(tx, lastUp);
+      txIdx += 1;
+    }
+
+    if (totalDeposited <= 0) return null;
+
+    const netInvested = Math.round(Math.max(0, totalDeposited - totalWithdrawn) * 100) / 100;
+    let endBalance = netInvested;
+    let netRealizedPnl = 0;
+    let totalRoiNum = 0;
+
+    if (!hasPostEntryCurve) {
+      const lastTx = sortedTxs[sortedTxs.length - 1];
+      const entryDate = lastTx.date || new Date().toISOString().slice(0, 10);
+      curveOut.push({
+        trade_num: lastTx.after_trade_num || 0,
+        label: entryDate,
+        date: entryDate,
+        balance: endBalance,
+        pnl: 0,
+        roi_pct: 0,
+      });
+    } else {
+      const firstPt = curveOut[0];
+      if (firstPt.pnl !== 0 && firstPt.balance - firstPt.pnl > 0) {
+        const anchorBal = Math.round((firstPt.balance - firstPt.pnl) * 100) / 100;
+        const anchorDate = sortedTxs[0].date || firstPt.date;
+        curveOut.unshift({
+          trade_num: Math.max(0, firstPt.trade_num - 1),
+          label: anchorDate || 'Start',
+          date: anchorDate,
+          balance: anchorBal,
+          pnl: 0,
+          roi_pct: 0,
+        });
+      }
+      endBalance = Math.round(Math.max(0, curveOut[curveOut.length - 1].balance + postCashDelta) * 100) / 100;
+      netRealizedPnl = Math.round((endBalance + totalWithdrawn - totalDeposited) * 100) / 100;
+      totalRoiNum = totalDeposited > 0 ? Math.round((netRealizedPnl / totalDeposited) * 10000) / 100 : 0;
+    }
+
+    const kpis: PortfolioKPIs = {
+      invested_capital: fmtKpiUsd(netInvested, false),
+      invested_capital_num: netInvested,
+      current_balance: fmtKpiUsd(endBalance, false),
+      current_balance_exact: `$${endBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      current_balance_num: endBalance,
+      net_realized_pnl: fmtKpiUsd(netRealizedPnl, true),
+      net_realized_pnl_exact: `${netRealizedPnl >= 0 ? '+' : '-'}$${Math.abs(netRealizedPnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      net_realized_pnl_num: netRealizedPnl,
+      total_roi_pct: `${totalRoiNum >= 0 ? '+' : ''}${totalRoiNum.toFixed(2)}%`,
+      total_roi_num: totalRoiNum,
+    };
+
+    return { kpis, curve: curveOut };
+  }, [clientType, approvedCapitalTxs, initialCapital, investorMeta, rawCurve, pKpis?.invested_capital_num]);
+
+  const displayKpis = personalPortfolio ? personalPortfolio.kpis : pKpis;
+  const displayCurve = personalPortfolio ? personalPortfolio.curve : rawCurve;
+  const displayBaselineVal = personalPortfolio
+    ? personalPortfolio.kpis.invested_capital_num || 1000
+    : pKpis?.invested_capital_num || 100000;
+
+
   // Available date bounds from equity curve
   const availableCurveDates = useMemo(() => {
-    const dates = rawCurve.map((pt) => normalizeDateStr(pt.date || pt.label)).filter(Boolean);
+    const dates = displayCurve.map((pt) => normalizeDateStr(pt.date || pt.label)).filter(Boolean);
     return {
       min: dates[0] || '',
       max: dates[dates.length - 1] || '',
     };
-  }, [rawCurve]);
+  }, [displayCurve]);
 
   const applyCurvePreset = (preset: 'all' | '7d' | '30d' | 'last10') => {
     setCurveSliceMode(preset);
@@ -423,22 +678,22 @@ export default function UnifiedClientPortal() {
 
   // Filtered equity points based on custom date range or preset
   const filteredCurve = useMemo(() => {
-    if (rawCurve.length === 0) return [];
+    if (displayCurve.length === 0) return [];
     if (curveSliceMode === 'last10') {
-      return rawCurve.slice(-10);
+      return displayCurve.slice(-10);
     }
-    return rawCurve.filter((pt) => {
+    return displayCurve.filter((pt) => {
       const ptDate = normalizeDateStr(pt.date || pt.label);
       if (!ptDate) return true;
       if (equityStartDate && ptDate < equityStartDate) return false;
       if (equityEndDate && ptDate > equityEndDate) return false;
       return true;
     });
-  }, [rawCurve, curveSliceMode, equityStartDate, equityEndDate]);
+  }, [displayCurve, curveSliceMode, equityStartDate, equityEndDate]);
 
   // Dynamic Y-Axis Bounds & Coordinate Mapper
   const chartGeometry = useMemo(() => {
-    const baselineVal = pKpis?.invested_capital_num || 100000;
+    const baselineVal = displayBaselineVal;
     if (filteredCurve.length === 0) {
       return {
         yMin: baselineVal * 0.98,
@@ -465,7 +720,7 @@ export default function UnifiedClientPortal() {
     const yMax = rawMax + spread * 0.18;
 
     const mapY = (val: number) => {
-      const norm = (val - yMin) / Math.max(1, yMax - yMin);
+      const norm = (val - yMin) / Math.max(0.01, yMax - yMin);
       return Math.round((SVG_TOP + SVG_HEIGHT - norm * SVG_HEIGHT) * 10) / 10;
     };
 
@@ -528,7 +783,7 @@ export default function UnifiedClientPortal() {
       areaPolygonPoints: polyPoints,
       xTicks,
     };
-  }, [filteredCurve, pKpis?.invested_capital_num]);
+  }, [filteredCurve, displayBaselineVal]);
 
   // Period performance summary for the selected date range
   const periodSummary = useMemo(() => {
@@ -617,7 +872,7 @@ export default function UnifiedClientPortal() {
                 <div>
                   <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Invested Capital</span>
                   <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {pKpis?.invested_capital || '$100,000'}
+                    {displayKpis?.invested_capital || '$100,000'}
                   </div>
                 </div>
                 <p className="text-[12px] text-slate-500 leading-snug">Principal deposited by client.</p>
@@ -627,7 +882,7 @@ export default function UnifiedClientPortal() {
                 <div>
                   <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Current Balance</span>
                   <div className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1.5 mb-1.5 font-mono">
-                    {pKpis?.current_balance || '$100,000'}
+                    {displayKpis?.current_balance || '$100,000'}
                   </div>
                 </div>
                 <p className="text-[12px] text-slate-500 leading-snug">Live compounded equity updated at every trade exit.</p>
@@ -636,8 +891,8 @@ export default function UnifiedClientPortal() {
               <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#10B981] p-5 shadow-sm flex flex-col justify-between">
                 <div>
                   <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Net Realized PnL</span>
-                  <div className={`text-3xl font-extrabold tracking-tight mt-1.5 mb-1.5 font-mono ${(pKpis?.net_realized_pnl_num || 0) >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
-                    {pKpis?.net_realized_pnl || '+$0'}
+                  <div className={`text-3xl font-extrabold tracking-tight mt-1.5 mb-1.5 font-mono ${(displayKpis?.net_realized_pnl_num || 0) >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
+                    {displayKpis?.net_realized_pnl || '+$0'}
                   </div>
                 </div>
                 <p className="text-[12px] text-slate-500 leading-snug">Cumulative realized net profit on principal.</p>
@@ -646,8 +901,8 @@ export default function UnifiedClientPortal() {
               <div className="bg-white rounded-lg border border-slate-200 border-t-[3px] border-t-[#F43F5E] p-5 shadow-sm flex flex-col justify-between">
                 <div>
                   <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Total ROI Percentage</span>
-                  <div className={`text-3xl font-extrabold tracking-tight mt-1.5 mb-1.5 font-mono ${(pKpis?.total_roi_num || 0) >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
-                    {pKpis?.total_roi_pct || '+0.00%'}
+                  <div className={`text-3xl font-extrabold tracking-tight mt-1.5 mb-1.5 font-mono ${(displayKpis?.total_roi_num || 0) >= 0 ? 'text-slate-900' : 'text-rose-600'}`}>
+                    {displayKpis?.total_roi_pct || '+0.00%'}
                   </div>
                 </div>
                 <p className="text-[12px] text-slate-500 leading-snug">Compounded percentage return on capital.</p>
@@ -845,7 +1100,7 @@ export default function UnifiedClientPortal() {
                         <g key={i}>
                           <line x1={SVG_LEFT} y1={yPos} x2={SVG_LEFT + SVG_WIDTH} y2={yPos} stroke="#F1F5F9" strokeWidth="1.5" />
                           <text x="12" y={yPos + 4} fill="#64748B" fontSize="11" fontWeight="600" fontFamily="monospace">
-                            {formatCompactCurrency(tickVal)}
+                            {Math.abs(tickVal) >= 10000 ? formatCompactCurrency(tickVal) : '$' + Math.round(tickVal).toLocaleString('en-US')}
                           </text>
                         </g>
                       );
