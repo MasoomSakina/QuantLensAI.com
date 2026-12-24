@@ -55,6 +55,82 @@ class PlaybackEngineState:
 engine = PlaybackEngineState()
 
 
+def prepend_prestart_day_zero() -> None:
+    """Ensure index 0 starts at $100,000 (or starting_capital) with 0 executed trades before Play."""
+    if not engine.portfolio_snapshots:
+        return
+    first_p = engine.portfolio_snapshots[0]
+    if int(first_p.get("total_closed_trades_count", 0)) == 0:
+        return
+
+    orig_days = len(engine.portfolio_snapshots)
+    first_kpis = first_p.get("kpis", {})
+    base_nav = float(
+        first_kpis.get("invested_capital_num")
+        or engine.trade_meta.get("starting_capital")
+        or 100000.0
+    )
+
+    first_date_str = str(first_p.get("date") or "")
+    try:
+        pre_dt = datetime.date.fromisoformat(first_date_str) - datetime.timedelta(days=1)
+        pre_date = pre_dt.isoformat()
+        pre_display = pre_dt.strftime("%b %d, %Y")
+    except ValueError:
+        pre_date = first_date_str
+        pre_display = str(first_p.get("display_date") or "Pre-Start")
+
+    day_zero_portfolio = {
+        "day_index": 0,
+        "date": pre_date,
+        "display_date": pre_display,
+        "formatted_day": f"Day 0 of {orig_days}",
+        "trade_occurred_today": False,
+        "total_closed_trades_count": 0,
+        "kpis": {
+            "invested_capital": f"${base_nav:,.0f}",
+            "invested_capital_num": base_nav,
+            "current_balance": f"${base_nav:,.0f}",
+            "current_balance_exact": f"${base_nav:,.2f}",
+            "current_balance_num": base_nav,
+            "net_realized_pnl": "+$0",
+            "net_realized_pnl_exact": "+$0.00",
+            "net_realized_pnl_num": 0.0,
+            "total_roi_pct": "+0.00%",
+            "total_roi_num": 0.0,
+        },
+        "rolling_trades": [],
+    }
+    engine.portfolio_snapshots.insert(0, day_zero_portfolio)
+    for idx_s, snap in enumerate(engine.portfolio_snapshots):
+        snap["day_index"] = idx_s
+
+    if engine.risk_snapshots and len(engine.risk_snapshots) == orig_days:
+        day_zero_risk = dict(engine.risk_snapshots[0])
+        day_zero_risk["day_index"] = 0
+        day_zero_risk["date"] = pre_date
+        day_zero_risk["display_date"] = pre_display
+        day_zero_risk["formatted_day"] = f"Day 0 of {orig_days}"
+        day_zero_risk["kpis"] = {
+            "gross_exposure_pct": "0.0%",
+            "gross_dollar": "$0",
+            "net_directional_bias_pct": "0.0%",
+            "leverage_multiple": "0.00×",
+            "var_display": "0.00% / 0.00%",
+            "var_95_dollar": "$0",
+            "var_99_dollar": "$0",
+            "var_subtext": f"Awaiting demo start — no positions deployed on ${base_nav:,.0f} NAV.",
+        }
+        engine.risk_snapshots.insert(0, day_zero_risk)
+        for idx_r, rsnap in enumerate(engine.risk_snapshots):
+            rsnap["day_index"] = idx_r
+
+    print(
+        f"[INFO] Prepended Day 0 baseline ({pre_date}, ${base_nav:,.0f}, 0 trades). "
+        f"Total playback steps: {engine.total_days}"
+    )
+
+
 def load_snapshots_into_memory() -> None:
     # 1. Ingest Quantitative Risk Snapshots (Module 02)
     risk_candidates = [
@@ -103,6 +179,8 @@ def load_snapshots_into_memory() -> None:
                 f"({engine.trade_meta.get('start_date')} -> {engine.trade_meta.get('end_date')}) from {path}"
             )
             break
+
+    prepend_prestart_day_zero()
 
 
 async def eod_ticker_background_loop() -> None:
