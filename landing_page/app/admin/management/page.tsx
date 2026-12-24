@@ -25,6 +25,7 @@ export default function AdminManagementPage() {
   const supabase = useMemo(() => createClient(), []);
 
   const [users, setUsers] = useState<ProfileUser[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
@@ -40,7 +41,7 @@ export default function AdminManagementPage() {
 
   // Activate Investor modal states
   const [activateUser, setActivateUser] = useState<ProfileUser | null>(null);
-  const [activateAmount, setActivateAmount] = useState<string>('100000');
+  const [activateAmount, setActivateAmount] = useState<string>('1000');
   const [activateDate, setActivateDate] = useState<string>(getTodayIsoUTC);
   const [activateUnitPrice, setActivateUnitPrice] = useState<string>('1.0000');
   const [activateTradeNum, setActivateTradeNum] = useState<string>('0');
@@ -288,7 +289,7 @@ export default function AdminManagementPage() {
   const openActivateModal = async (e: React.MouseEvent, user: ProfileUser) => {
     e.stopPropagation();
     setActivateUser(user);
-    setActivateAmount('100000');
+    setActivateAmount('1000');
     setActivateDate(getTodayIsoUTC());
     setActivateUnitPrice('1.0000');
     setActivateTradeNum('0');
@@ -316,7 +317,7 @@ export default function AdminManagementPage() {
         const json = await res.json();
         const kpis = json?.data?.kpis;
         const curve = Array.isArray(json?.data?.equity_curve) ? json.data.equity_curve : [];
-        const base = Number(kpis?.invested_capital_num) || 100000;
+        const base = Number(kpis?.invested_capital_num) || 1000;
         const curBal = Number(kpis?.current_balance_num) || base;
         if (base > 0 && curBal > 0) {
           setActivateUnitPrice((curBal / base).toFixed(4));
@@ -425,6 +426,23 @@ export default function AdminManagementPage() {
 
   const selectedUser = users.find((u) => u.id === selectedUserId) || null;
 
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const filteredUsers = trimmedSearch
+    ? users.filter((u) => {
+        const haystack = [
+          getDisplayName(u),
+          u.email || '',
+          formatDisplayId(u),
+          u.id || '',
+          u.role || '',
+          u.client_type || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(trimmedSearch);
+      })
+    : users;
+
   return (
     <div className="space-y-6">
       {/* Breadcrumb & Page Header */}
@@ -527,6 +545,50 @@ export default function AdminManagementPage() {
         </div>
       )}
 
+      {/* Search Users Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="relative w-full sm:max-w-md">
+          <svg
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={2}
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M21 21l-4.35-4.35M10.5 18a7.5 7.5 0 100-15 7.5 7.5 0 000 15z"
+            />
+          </svg>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by name, email, ID, role, or tier..."
+            aria-label="Search users"
+            className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-9 text-sm text-slate-800 placeholder:text-slate-400 shadow-sm focus:border-[#0F766E] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/20"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded px-1 text-xs font-bold text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              &times;
+            </button>
+          )}
+        </div>
+        {!loading && (
+          <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+            Showing <strong className="font-bold text-slate-800">{filteredUsers.length}</strong> of{' '}
+            <strong className="font-bold text-slate-800">{users.length}</strong>{' '}
+            {users.length === 1 ? 'user' : 'users'}
+          </span>
+        )}
+      </div>
+
       {/* Management Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
@@ -549,14 +611,27 @@ export default function AdminManagementPage() {
                     Loading users from Supabase...
                   </td>
                 </tr>
-              ) : users.length === 0 ? (
+              ) : filteredUsers.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 px-4 text-center text-xs text-slate-500">
-                    No active user profiles found.
+                    {trimmedSearch ? (
+                      <div className="inline-flex flex-col items-center gap-2">
+                        <span>No users match &ldquo;{searchQuery.trim()}&rdquo;.</span>
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="rounded-md border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0F766E] px-2.5 py-1 text-[11px] font-semibold transition"
+                        >
+                          Clear Search
+                        </button>
+                      </div>
+                    ) : (
+                      'No active user profiles found.'
+                    )}
                   </td>
                 </tr>
               ) : (
-                users.map((user) => {
+                filteredUsers.map((user) => {
                   const isSelected = selectedUserId === user.id;
                   const isClient = user.role !== 'admin';
                   const isInvestor = user.client_type === 'investor';
