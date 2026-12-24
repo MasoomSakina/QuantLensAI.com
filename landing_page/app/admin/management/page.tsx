@@ -795,7 +795,7 @@ export default function AdminManagementPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     Start Date (UTC)
@@ -808,34 +808,6 @@ export default function AdminManagementPage() {
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Entry Unit Price
-                  </label>
-                  <input
-                    type="number"
-                    min="0.0001"
-                    step="any"
-                    required
-                    value={activateUnitPrice}
-                    onChange={(e) => setActivateUnitPrice(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  After Trade # (strategy baseline index)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={activateTradeNum}
-                  onChange={(e) => setActivateTradeNum(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono text-slate-900"
-                />
               </div>
 
               <p className="text-[11px] text-slate-500 leading-relaxed">
