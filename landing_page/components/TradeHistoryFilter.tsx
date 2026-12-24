@@ -336,13 +336,6 @@ export default function TradeHistoryFilter({
           <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
             Closed Trades Execution Ledger
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {!replayDate
-              ? 'Waiting for live replay clock...'
-              : isLiveMode
-                ? `Live replay synced through ${replayDate} · Showing latest ${displayedRows.length} of ${totalReplayTrades} executed ${totalReplayTrades === 1 ? 'trade' : 'trades'}`
-                : `Period ${appliedStart || startDate} to ${appliedEnd || endDate} · Showing latest ${displayedRows.length} of ${totalMatchingCount} ${totalMatchingCount === 1 ? 'trade' : 'trades'}`}
-          </p>
         </div>
 
         <button
