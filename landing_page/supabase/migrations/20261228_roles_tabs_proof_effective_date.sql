@@ -62,9 +62,20 @@ comment on column public.capital_requests.proof_file_path is
   'Path in the private capital-proofs storage bucket, e.g. <user_id>/<file>.';
 
 -- 3. Private proof bucket + storage policies --------------------------------
-insert into storage.buckets (id, name, public)
-values ('capital-proofs', 'capital-proofs', false)
-on conflict (id) do update set public = false;
+-- Enforce PNG/JPG/PDF and the 10 MB limit in storage itself, not only in
+-- the browser form, so the rule cannot be bypassed by a direct upload.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'capital-proofs',
+  'capital-proofs',
+  false,
+  10485760,
+  array['image/png', 'image/jpeg', 'application/pdf']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists "capital proofs: owner upload" on storage.objects;
 create policy "capital proofs: owner upload"

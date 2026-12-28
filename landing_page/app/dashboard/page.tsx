@@ -101,9 +101,16 @@ function buildInvestorSeries(
   rawCurve: EquityPoint[],
   txList: PooledInvestorBucket['txs']
 ) {
-  if (txList.length === 0) return null;
+  // Approved deposits settle on their effective date (1st of next month).
+  // Until that date arrives the money is in the fund but not yet added to
+  // the investor account, so it must not count in balance or totals.
+  const todayIso = todayIsoUTC();
+  const dueTxs = txList.filter(
+    (t) => !(t.request_type === 'deposit' && t.date > todayIso)
+  );
+  if (dueTxs.length === 0) return null;
   const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
-  const sortedTxs = [...txList].sort((a, b) => {
+  const sortedTxs = [...dueTxs].sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     if (a.after_trade_num !== b.after_trade_num) return a.after_trade_num - b.after_trade_num;
     return a.created_at.localeCompare(b.created_at);
