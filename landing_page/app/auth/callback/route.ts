@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { ensureWelcomeEmailForUser } from '@/lib/serverWelcomeEmail';
 
 function getPublicOrigin(request: Request): string {
   const requestUrl = new URL(request.url);
@@ -80,16 +81,19 @@ export async function GET(request: Request) {
     return response;
   }
 
-  if (data?.user?.email) {
+  // Welcome email exactly once per user: the atomic claim inside
+  // ensureWelcomeEmailForUser makes this a no-op for existing users
+  // (backfilled by the migration) on every later OAuth/email-confirmation
+  // login, and sends only for a genuinely new signup. Password reset
+  // returned above and never reaches here.
+  if (data?.user?.id) {
     try {
-      await fetch(`${origin}/api/auth/welcome-email`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: data.user.email,
-          fullName:
-            data.user.user_metadata?.full_name || data.user.email.split('@')[0],
-        }),
+      await ensureWelcomeEmailForUser({
+        id: data.user.id,
+        email: data.user.email,
+        name:
+          data.user.user_metadata?.full_name ||
+          data.user.email?.split('@')[0],
       });
     } catch (err) {
       console.error('Failed to trigger welcome email on OAuth callback:', err);

@@ -41,12 +41,18 @@ export default function LoginPage() {
     return () => window.removeEventListener('pageshow', handlePageShow);
   }, [router, supabase]);
 
-  const triggerWelcomeEmail = async (userEmail: string, name: string) => {
+  // Welcome email is sent once, on first signup only. The server verifies
+  // this access token and atomically claims the one email per user, so a
+  // repeat call can never send a second one. Normal login never calls this.
+  const triggerWelcomeEmail = async (accessToken: string) => {
     try {
       await fetch('/api/auth/welcome-email', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: userEmail, fullName: name }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({}),
       });
     } catch (err) {
       console.error('Failed to dispatch welcome email:', err);
@@ -97,11 +103,19 @@ export default function LoginPage() {
           password,
           options: {
             data: { full_name: fullName },
+            // Email confirmation lands in /auth/callback, which sends the
+            // one welcome email for the new user after confirmation.
+            emailRedirectTo: `${window.location.origin}/auth/callback`,
           },
         });
         if (error) throw error;
 
-        await triggerWelcomeEmail(email, fullName);
+        // Only when signup immediately creates a session. If email
+        // confirmation is required, the callback sends it after the user
+        // confirms; either way the server claim allows exactly one.
+        if (data.session?.access_token) {
+          await triggerWelcomeEmail(data.session.access_token);
+        }
 
         if (data.session) {
           sessionStorage.setItem('ql_tab_active', '1');
