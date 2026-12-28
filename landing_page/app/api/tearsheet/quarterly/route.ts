@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { classifyTearsheetResponse } from '@/lib/tearsheet';
+import {
+  classifyTearsheetResponse,
+  tearsheetCacheKey,
+  toClientTearsheetState,
+  type TearsheetState,
+} from '@/lib/tearsheet';
 
 export const runtime = 'nodejs';
 
@@ -13,6 +18,21 @@ export const runtime = 'nodejs';
 // Masoom/Aman set them this returns an honest not_configured state and
 // the portal shows "first tearsheet after Q1 2027 / not generated yet".
 // The token is never sent to the browser or logged.
+//
+// account_id rules (settled with Aman 28 Dec 2026): pinning to the one
+// fund account is entirely server-side from the web token. This proxy
+// never forwards a browser-supplied account_id (or any query string)
+// to the engine, offers no account selector, and strips account_id
+// from the client-facing response (admin/internal only). Cached
+// tearsheets are keyed by (account_id, quarter); no env pin is needed
+// or enforced here because pinning is token server-side.
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const tearsheetCache = new Map<
+  string,
+  { state: TearsheetState; expiresAt: number }
+>();
+let latestCacheKey: string | null = null;
+
 export async function GET(request: Request) {
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -43,19 +63,39 @@ export async function GET(request: Request) {
     return NextResponse.json({ kind: 'not_configured' }, { status: 200 });
   }
 
+  // Serve the pinned fund tearsheet from cache when fresh. Entries are
+  // keyed by (account_id, quarter); latestCacheKey points at the pinned
+  // account's current quarter (the only one the web role can receive).
+  if (latestCacheKey) {
+    const cached = tearsheetCache.get(latestCacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return NextResponse.json(toClientTearsheetState(cached.state), {
+        status: 200,
+      });
+    }
+  }
+
   try {
-    // Same payload for every client all quarter: cache for an hour.
+    // Fixed engine path with no query string: a browser-supplied
+    // account_id is never forwarded. Pinning is server-side by token.
     const res = await fetch(`${baseUrl}/tearsheet/quarterly`, {
       headers: { Authorization: `Bearer ${webToken}` },
-      next: { revalidate: 3600 },
+      cache: 'no-store',
     });
     const body: unknown = await res.json().catch(() => null);
     // 503 not-generated stays distinct from no-trades; 401 (wrong/absent
     // engine token) and other failures collapse to unavailable so no
     // engine/token detail reaches the browser.
-    return NextResponse.json(classifyTearsheetResponse(res.status, body), {
-      status: 200,
-    });
+    const state = classifyTearsheetResponse(res.status, body);
+    if (state.kind === 'ready' || state.kind === 'no_trades') {
+      const key = tearsheetCacheKey(state.payload);
+      tearsheetCache.set(key, {
+        state,
+        expiresAt: Date.now() + CACHE_TTL_MS,
+      });
+      latestCacheKey = key;
+    }
+    return NextResponse.json(toClientTearsheetState(state), { status: 200 });
   } catch {
     return NextResponse.json({ kind: 'unavailable' }, { status: 200 });
   }
