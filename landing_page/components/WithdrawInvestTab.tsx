@@ -563,7 +563,7 @@ export default function WithdrawInvestTab({
         id: r.id,
         type: r.request_type,
         amount: Number(r.settled_amount ?? r.amount) || 0,
-        date: normalizeDateIso(r.settled_date || r.replay_date),
+        date: normalizeDateIso(r.effective_date || r.settled_date || r.replay_date),
         unitPrice: Number(r.settled_unit_price ?? r.unit_price) || 1,
         afterTradeNum: Number(r.settled_after_trade_num ?? r.after_trade_num ?? 0),
         createdAt: r.created_at || '',
@@ -685,6 +685,33 @@ export default function WithdrawInvestTab({
           curve: sim.curveOut,
         };
       }
+      // Approved baseline whose effective date is still in the future
+      // (e.g. approved 28 Dec 2026, added 1 Jan 2027): balance stays $0
+      // until that date, but the period/lock wording must show the real
+      // start date instead of falling back to the viewer wording.
+      const futureStartDate =
+        normalizeDateIso(profileMeta?.investment_start_date ?? propStartDate) ||
+        normalizeDateIso(
+          requests.find((r) => r.status === 'approved' && r.request_type === 'deposit')
+            ?.effective_date
+        );
+      if (futureStartDate) {
+        return {
+          mode: 'investor' as const,
+          initialPrincipal: 0,
+          additionalDeposited: 0,
+          totalDeposited: 0,
+          totalWithdrawn: 0,
+          currentValue: 0,
+          totalProfit: 0,
+          roiPct: 0,
+          startDate: futureStartDate,
+          monthsElapsed: computeCompletedMonths(futureStartDate, todayIsoUTC()),
+          unlockDate: addMonthsIso(futureStartDate, LOCK_MONTHS),
+          isUnlocked: false,
+          curve: [] as CapitalEquityPoint[],
+        };
+      }
     }
 
     return {
@@ -715,6 +742,7 @@ export default function WithdrawInvestTab({
     personalApprovedTxs,
     profileMeta,
     propStartDate,
+    requests,
   ]);
 
   const partialWithdrawAmount = Math.round(ledger.currentValue * 0.2 * 100) / 100;
@@ -1175,7 +1203,11 @@ export default function WithdrawInvestTab({
                 : 'Not Started'}
             </p>
             <p className="mt-1 text-[11px] font-medium text-slate-500">
-              {ledger.startDate ? `Started: ${formatDisplayDate(ledger.startDate)}` : 'Starts after approval'}
+              {ledger.startDate
+                  ? ledger.startDate > todayIsoUTC()
+                    ? `Starts ${formatDisplayDate(ledger.startDate)}`
+                    : `Started: ${formatDisplayDate(ledger.startDate)}`
+                  : 'Starts after approval'}
             </p>
           </div>
         </div>
