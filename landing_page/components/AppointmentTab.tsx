@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabaseClient';
 
-export type ClientType = 'viewer' | 'investor';
+import type { ClientType } from '@/lib/roles';
+export type { ClientType };
 
 interface AppointmentRow {
   id: string;
@@ -57,7 +58,7 @@ const VIEWER_REASONS = [
 
 const INVESTOR_REASONS = [
   'Investment Strategy Guidance',
-  'Withdraw & Invest Queries',
+  'Add Investment or Withdrawal Queries',
   'Account Support',
   'Portfolio Review',
 ];
@@ -124,11 +125,6 @@ export default function AppointmentTab({
   userName,
   clientType,
   initialCapital,
-  replayDate,
-  strategyBalance,
-  basePrincipal,
-  latestTradeNum,
-  onCapitalRequestSubmitted,
 }: AppointmentTabProps) {
   const supabase = useMemo(() => createClient(), []);
   const isInvestor = clientType === 'investor';
@@ -139,7 +135,6 @@ export default function AppointmentTab({
   const [timeSlot, setTimeSlot] = useState<string>('10:00');
   const [reason, setReason] = useState<string>(reasons[0]);
   const [initialAmountInput, setInitialAmountInput] = useState<string>(String(DEFAULT_INITIAL_AMOUNT));
-  const [submitInvestmentRequest, setSubmitInvestmentRequest] = useState<boolean>(false);
   const [message, setMessage] = useState<string>('');
 
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -157,9 +152,6 @@ export default function AppointmentTab({
 
   useEffect(() => {
     setReason((prev) => (reasons.includes(prev) ? prev : reasons[0]));
-    if (isInvestor) {
-      setSubmitInvestmentRequest(false);
-    }
   }, [isInvestor, reasons]);
 
   const fetchUpcomingAppointment = useCallback(
@@ -271,33 +263,6 @@ export default function AppointmentTab({
         return;
       }
 
-      let depositQueued = false;
-      let depositWarning = '';
-      if (!isInvestor && submitInvestmentRequest && userId) {
-        const authEmail = session?.user?.email?.trim() || userEmail;
-        const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
-        const unitPrice = strategyBalance > 0 ? strategyBalance / safeBase : 1;
-
-        const { error: reqErr } = await supabase.from('capital_requests').insert({
-          user_id: session?.user?.id || userId,
-          user_email: authEmail,
-          request_type: 'deposit',
-          amount: Math.round(parsedAmount * 100) / 100,
-          replay_date: replayDate || appointmentDate,
-          unit_price: Number(unitPrice.toFixed(8)),
-          after_trade_num: latestTradeNum,
-          status: 'pending',
-          is_initial: true,
-        });
-
-        if (!reqErr) {
-          depositQueued = true;
-          onCapitalRequestSubmitted?.();
-        } else {
-          depositWarning = ` (Appointment booked, but initial investment request failed: ${reqErr.message})`;
-        }
-      }
-
       if (payload.googleCalendarUrl) {
         setLatestCalendarUrl(payload.googleCalendarUrl);
       }
@@ -322,10 +287,8 @@ export default function AppointmentTab({
       setMessage('');
 
       setNotice({
-        kind: depositWarning ? 'error' : 'success',
-        text: depositQueued
-          ? `Appointment confirmed for ${formatDisplayDate(appointmentDate)} at ${formatSlotLabel(timeSlot)}, and your ${formatCurrency(parsedAmount, 2)} initial investment request was sent to the Admin Approval Queue.`
-          : `Appointment confirmed for ${formatDisplayDate(appointmentDate)} at ${formatSlotLabel(timeSlot)}. A confirmation email has been queued.${depositWarning}`,
+        kind: 'success',
+        text: `Appointment confirmed for ${formatDisplayDate(appointmentDate)} at ${formatSlotLabel(timeSlot)}. A confirmation email has been queued.`,
       });
 
       await fetchUpcomingAppointment({ keepOptimisticOnError: true });
@@ -455,7 +418,7 @@ export default function AppointmentTab({
           </div>
           <div>
             <p className="text-xs font-bold text-slate-600">
-              {isInvestor ? 'Your Initial Investment' : 'Initial Investment Amount'}
+              {isInvestor ? 'Your Initial Investment' : 'Minimum Baseline Investment'}
             </p>
             <p className="text-2xl font-extrabold font-mono text-slate-900 mt-0.5">
               {formatCurrency(displayedInitialAmount, isInvestor ? 2 : 0)}
@@ -463,7 +426,7 @@ export default function AppointmentTab({
             <p className="text-xs text-slate-500 mt-0.5">
               {isInvestor
                 ? 'Active capital invested in QuantLensAI'
-                : 'Standard initial allocation to invest in our capital'}
+                : 'Minimum first investment, locked for 12 months'}
             </p>
           </div>
         </div>
@@ -562,7 +525,7 @@ export default function AppointmentTab({
             {!isInvestor && (
               <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-2.5">
                 <label htmlFor="ql-init-amount" className="block text-xs font-bold text-slate-800">
-                  Initial Investment Amount (USD)
+                  Investment Amount to Discuss (USD, minimum $1,000)
                 </label>
                 <div className="relative">
                   <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-sm font-bold">
@@ -579,17 +542,11 @@ export default function AppointmentTab({
                     className="w-full pl-8 pr-3 py-2.5 rounded-lg border border-amber-300 bg-white text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F766E]/30 focus:border-[#0F766E]"
                   />
                 </div>
-                <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={submitInvestmentRequest}
-                    onChange={(e) => setSubmitInvestmentRequest(e.target.checked)}
-                    className="mt-0.5 rounded border-slate-300 text-[#0F766E] focus:ring-[#0F766E]"
-                  />
-                  <span>
-                    Also submit this initial investment request to the <strong>Admin Approval Queue</strong> so my personal Investor dashboard activates once approved.
-                  </span>
-                </label>
+                <p className="text-xs text-slate-600">
+                  {clientType === 'first_time_investor'
+                    ? 'To invest, please use the Baseline Principal Investment tab. This meeting is only for discussion.'
+                    : 'Investment starts after admin makes you a First-Time Investor. Then you will see the Baseline Principal Investment tab.'}
+                </p>
               </div>
             )}
 
@@ -641,7 +598,7 @@ export default function AppointmentTab({
                     <path strokeLinecap="round" strokeLinejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2z" />
                   </svg>
                 </div>
-                <p className="text-xs font-bold text-slate-900">Withdraw &amp; Invest Queries</p>
+                <p className="text-xs font-bold text-slate-900">Add Investment or Withdrawal Queries</p>
                 <p className="text-[11px] text-slate-500">Get help with deposits and withdrawals</p>
               </div>
 

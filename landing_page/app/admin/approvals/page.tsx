@@ -32,6 +32,10 @@ interface CapitalRequestRow {
   reviewed_by: string | null;
   reviewed_at: string | null;
   created_at: string;
+  is_initial?: boolean | null;
+  effective_date?: string | null;
+  proof_file_path?: string | null;
+  proof_file_name?: string | null;
 }
 
 function getBackendUrl(): string {
@@ -205,6 +209,15 @@ export default function AdminApprovalsPage() {
           // Fall back gracefully to the snapshot recorded at submission time
         }
 
+        // Investment money is added to the account from the 1st of next
+        // month: settle a deposit on its effective date when that date is
+        // still in the future, so performance counting starts then.
+        const todayIso = new Date().toISOString().slice(0, 10);
+        if (req.request_type === 'deposit' && req.effective_date && req.effective_date > todayIso) {
+          settledDate = req.effective_date;
+          settledTradeNum = 0;
+        }
+
         settlementPayload = {
           settled_date: settledDate,
           settled_unit_price: settledUnitPrice,
@@ -233,9 +246,38 @@ export default function AdminApprovalsPage() {
 
       setActiveReview(null);
       setAdminNoteInput('');
+
+      let emailNote = '';
+      if (decision === 'approved' && req.request_type !== 'deposit') {
+        // Amount is now cut from the investor portfolio (approved ledger
+        // row). Email the investor: accepted, amount cut, 2-5 working days.
+        try {
+          const emailRes = await fetch('/api/capital/withdrawal-approved-email', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(session?.access_token
+                ? { Authorization: `Bearer ${session.access_token}` }
+                : {}),
+            },
+            body: JSON.stringify({ requestId: req.id }),
+          });
+          const emailPayload = (await emailRes.json().catch(() => ({}))) as {
+            sent?: boolean;
+            error?: string;
+          };
+          emailNote = emailPayload.sent
+            ? ' Acceptance email sent to the investor.'
+            : ` Warning: acceptance email was not sent (${emailPayload.error || 'unknown error'}). Please contact the investor directly.`;
+        } catch {
+          emailNote =
+            ' Warning: acceptance email could not be sent. Please contact the investor directly.';
+        }
+      }
+
       setSuccessMsg(
         decision === 'approved'
-          ? `Approved ${req.request_type === 'deposit' ? 'Add Investment' : req.request_type === 'withdraw_20' ? '20% Withdrawal' : 'Full Withdrawal'} of ${formatCurrency(Number(req.amount))}.`
+          ? `Approved ${req.request_type === 'deposit' ? (req.is_initial ? 'Baseline Principal Investment' : 'Add Investment') : req.request_type === 'withdraw_20' ? '20% Withdrawal' : 'Full Withdrawal'} of ${formatCurrency(Number(req.amount))}.${emailNote}`
           : `Rejected request from ${req.user_email}.`
       );
       await fetchData(true);
@@ -259,6 +301,18 @@ export default function AdminApprovalsPage() {
     } finally {
       setProcessingId(null);
     }
+  };
+
+  const handleViewProof = async (req: CapitalRequestRow) => {
+    if (!req.proof_file_path) return;
+    const { data, error } = await supabase.storage
+      .from('capital-proofs')
+      .createSignedUrl(req.proof_file_path, 120);
+    if (error || !data?.signedUrl) {
+      setErrorMsg(`Unable to open proof file: ${error?.message || 'Signed URL error'}`);
+      return;
+    }
+    window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
   };
 
   const renderTypeBadge = (type: RequestType) => {
@@ -433,6 +487,25 @@ export default function AdminApprovalsPage() {
                           <div className="text-[11px] text-slate-600 mt-1 italic">
                             Note: {req.admin_note}
                           </div>
+                        )}
+                        {req.is_initial && (
+                          <div className="text-[11px] font-semibold text-amber-700 mt-1">
+                            Baseline Principal Investment (first investment)
+                          </div>
+                        )}
+                        {req.effective_date && (
+                          <div className="text-[11px] text-slate-600 mt-1">
+                            Added to account from: {req.effective_date}
+                          </div>
+                        )}
+                        {req.proof_file_path && (
+                          <button
+                            type="button"
+                            onClick={() => handleViewProof(req)}
+                            className="text-[11px] font-semibold text-[#0F766E] hover:underline mt-1"
+                          >
+                            View proof{req.proof_file_name ? `: ${req.proof_file_name}` : ''}
+                          </button>
                         )}
                       </td>
                       <td className="py-3.5 px-5">{renderTypeBadge(req.request_type)}</td>
