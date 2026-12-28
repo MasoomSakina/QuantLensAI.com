@@ -17,7 +17,7 @@ interface ProfileRow {
   email: string;
   role: string;
   status: string | null;
-  client_type: 'viewer' | 'investor';
+  client_type: 'viewer' | 'first_time_investor' | 'investor';
   initial_capital: number | string | null;
   investment_start_date: string | null;
   investment_unit_price: number | string | null;

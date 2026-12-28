@@ -6,7 +6,9 @@ import { createClient } from '@/lib/supabaseClient';
 import ConsoleShell, { SidebarItem } from '@/components/ConsoleShell';
 import TradeHistoryFilter from '@/components/TradeHistoryFilter';
 import WithdrawInvestTab, { CapitalEquityPoint } from '@/components/WithdrawInvestTab';
-import AppointmentTab, { ClientType } from '@/components/AppointmentTab';
+import AppointmentTab from '@/components/AppointmentTab';
+import BaselinePrincipalTab from '@/components/BaselinePrincipalTab';
+import { ClientType, normalizeClientType, todayIsoUTC } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
 
@@ -315,7 +317,7 @@ export default function UnifiedClientPortal() {
   const supabase = createClient();
   const gradientId = useId();
 
-  const [activeTab, setActiveTab] = useState<'performance' | 'capital' | 'reporting' | 'appointment'>('performance');
+  const [activeTab, setActiveTab] = useState<'performance' | 'baseline' | 'capital' | 'reporting' | 'appointment'>('performance');
   const [userId, setUserId] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');
   const [userRole, setUserRole] = useState<'client' | 'admin'>('client');
@@ -374,8 +376,7 @@ export default function UnifiedClientPortal() {
 
       let resolvedRole: string | null = extProfile?.role ?? null;
       let resolvedName: string = extProfile?.name || '';
-      let resolvedClientType: ClientType =
-        extProfile?.client_type === 'investor' ? 'investor' : 'viewer';
+      let resolvedClientType: ClientType = normalizeClientType(extProfile?.client_type);
       let resolvedInitialCapital: number = Number(extProfile?.initial_capital) || 0;
 
       if (extProfileErr) {
@@ -429,7 +430,7 @@ export default function UnifiedClientPortal() {
     if (!profErr && profData) {
       if (isAdminUser) setUserRole('admin');
       if (profData.name) setUserName(profData.name);
-      setClientType(profData.client_type === 'investor' ? 'investor' : 'viewer');
+      setClientType(normalizeClientType(profData.client_type));
       setInitialCapital(Number(profData.initial_capital) || 0);
       setInvestorMeta({
         startDate: profData.investment_start_date || null,
@@ -634,12 +635,28 @@ export default function UnifiedClientPortal() {
     router.push('/login');
   };
 
-  // Left Sidebar Navigation Items
-  const clientNavItems: SidebarItem[] = [
+  // Left Sidebar Navigation Items — tabs depend on the person's role:
+  // Visitor: Dashboard, Reporting, Book a Meeting.
+  // First-Time Investor: same + Baseline Principal Investment.
+  // Investor: Dashboard, Reporting, Book a Meeting, Add Investment or Withdrawal.
+  // Admin: Dashboard, Reporting, Book a Meeting, Add Investment or Withdrawal (pooled view).
+  const isAdminUser = userRole === 'admin';
+  const showBaselineTab = !isAdminUser && clientType === 'first_time_investor';
+  const showCapitalTab = isAdminUser || clientType === 'investor';
+
+  // If the role changed and the open tab is no longer allowed, show Dashboard.
+  const effectiveActiveTab =
+    profileLoaded &&
+    ((activeTab === 'baseline' && !showBaselineTab) ||
+      (activeTab === 'capital' && !showCapitalTab))
+      ? 'performance'
+      : activeTab;
+
+  const allNavItems: SidebarItem[] = [
     {
       id: 'performance',
-      label: 'Performance Dashboard',
-      active: activeTab === 'performance',
+      label: 'Dashboard',
+      active: effectiveActiveTab === 'performance',
       onClick: () => setActiveTab('performance'),
       icon: (
         <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
@@ -648,20 +665,9 @@ export default function UnifiedClientPortal() {
       ),
     },
     {
-      id: 'capital',
-      label: 'Withdraw & Invest',
-      active: activeTab === 'capital',
-      onClick: () => setActiveTab('capital'),
-      icon: (
-        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-      ),
-    },
-    {
       id: 'reporting',
-      label: 'Quarterly Reporting',
-      active: activeTab === 'reporting',
+      label: 'Reporting',
+      active: effectiveActiveTab === 'reporting',
       onClick: () => setActiveTab('reporting'),
       icon: (
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -671,8 +677,8 @@ export default function UnifiedClientPortal() {
     },
     {
       id: 'appointment',
-      label: 'Appointment',
-      active: activeTab === 'appointment',
+      label: 'Book a Meeting',
+      active: effectiveActiveTab === 'appointment',
       onClick: () => setActiveTab('appointment'),
       icon: (
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -680,7 +686,38 @@ export default function UnifiedClientPortal() {
         </svg>
       ),
     },
+    ...(showBaselineTab
+      ? [
+          {
+            id: 'baseline',
+            label: 'Baseline Principal Investment',
+            active: effectiveActiveTab === 'baseline',
+            onClick: () => setActiveTab('baseline' as const),
+            icon: (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            ),
+          } as SidebarItem,
+        ]
+      : []),
+    ...(showCapitalTab
+      ? [
+          {
+            id: 'capital',
+            label: 'Add Investment or Withdrawal',
+            active: effectiveActiveTab === 'capital',
+            onClick: () => setActiveTab('capital' as const),
+            icon: (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            ),
+          } as SidebarItem,
+        ]
+      : []),
   ];
+  const clientNavItems = allNavItems;
 
   const clientBottomItems: SidebarItem[] = [
     {
@@ -748,7 +785,7 @@ export default function UnifiedClientPortal() {
           kpis,
           curve: res.curveOut,
           baselineVal: res.netInvested || 1000,
-          subtitle: 'Your personal principal invested.',
+          subtitle: 'Your own capital performance (only your money).',
         };
       }
     }
@@ -815,13 +852,13 @@ export default function UnifiedClientPortal() {
       }
     }
 
-    // 3. Default (Viewer or Admin with 0 active investors) -> Unchanged Our Capital benchmark
+    // 3. Default (Visitor / First-Time Investor, or Admin with 0 active investors) -> fund-level view
     return {
       mode: 'benchmark' as const,
       kpis: pKpis,
       curve: rawCurve,
       baselineVal: basePrincipal,
-      subtitle: 'Our Capital base fund benchmark.',
+      subtitle: 'Fund performance (whole fund) since 1 Jan 2027 deployment.',
     };
   }, [
     profileLoaded,
@@ -999,13 +1036,26 @@ export default function UnifiedClientPortal() {
 
 
   const activeTitle =
-    activeTab === 'performance'
-      ? 'Performance Dashboard'
-      : activeTab === 'capital'
-      ? 'Withdraw & Invest'
-      : activeTab === 'reporting'
-      ? 'Quarterly Reporting'
-      : 'Appointment';
+    effectiveActiveTab === 'performance'
+      ? 'Dashboard'
+      : effectiveActiveTab === 'baseline'
+      ? 'Baseline Principal Investment'
+      : effectiveActiveTab === 'capital'
+      ? 'Add Investment or Withdrawal'
+      : effectiveActiveTab === 'reporting'
+      ? 'Reporting'
+      : 'Book a Meeting';
+
+  const isOwnCapitalView = userRole !== 'admin' && clientType === 'investor';
+
+  // Privacy: Investor sees only own tier sheets; Visitor / First-Time
+  // Investor sees only fund tier sheets; Admin sees what was fetched.
+  const visibleReports =
+    userRole === 'admin'
+      ? reports
+      : isOwnCapitalView
+      ? reports.filter((r) => r.recipient_id === userId)
+      : reports.filter((r) => r.report_scope === 'capital');
 
   const formatPublishedDate = (isoDate: string) =>
     new Date(isoDate).toLocaleDateString('en-US', {
@@ -1038,7 +1088,7 @@ export default function UnifiedClientPortal() {
             </h1>
           </div>
 
-          {activeTab === 'reporting' && (
+          {effectiveActiveTab === 'reporting' && (
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -1055,7 +1105,7 @@ export default function UnifiedClientPortal() {
         {/* ========================================================================= */}
         {/* VIEW 1: PERFORMANCE DASHBOARD (MODULE 01)                                 */}
         {/* ========================================================================= */}
-        {activeTab === 'performance' && (
+        {effectiveActiveTab === 'performance' && (
           <div className="space-y-6">
             {/* Top Capital Governance Metric Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1395,9 +1445,30 @@ export default function UnifiedClientPortal() {
         )}
 
         {/* ========================================================================= */}
-        {/* VIEW 2: WITHDRAW & INVEST (CAPITAL MANAGEMENT)                            */}
+        {/* VIEW: BASELINE PRINCIPAL INVESTMENT (FIRST-TIME INVESTOR ONLY)            */}
         {/* ========================================================================= */}
-        {activeTab === 'capital' && (
+        {effectiveActiveTab === 'baseline' && showBaselineTab && (
+          <BaselinePrincipalTab
+            userId={userId}
+            userEmail={userEmail}
+            userName={userName}
+            unitPrice={
+              pKpis && pKpis.invested_capital_num > 0
+                ? pKpis.current_balance_num / pKpis.invested_capital_num
+                : 1
+            }
+            latestTradeNum={Number(
+              (rawCurve[rawCurve.length - 1] as unknown as { trade_num?: number } | undefined)
+                ?.trade_num ?? 0
+            )}
+            onCapitalUpdated={fetchInvestorContext}
+          />
+        )}
+
+        {/* ========================================================================= */}
+        {/* VIEW: ADD INVESTMENT OR WITHDRAWAL (INVESTOR / ADMIN)                     */}
+        {/* ========================================================================= */}
+        {effectiveActiveTab === 'capital' && showCapitalTab && (
           <WithdrawInvestTab
             userId={userId}
             userEmail={userEmail}
@@ -1421,12 +1492,16 @@ export default function UnifiedClientPortal() {
         {/* ========================================================================= */}
         {/* VIEW 3: REPORTING (MODULE 03 - CONNECTED TO SUPABASE)                     */}
         {/* ========================================================================= */}
-        {activeTab === 'reporting' && (
+        {effectiveActiveTab === 'reporting' && (
           <div className="space-y-6">
             <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 className="text-lg font-bold tracking-tight text-slate-900">Quarterly Tier Sheets</h2>
+              <h2 className="text-lg font-bold tracking-tight text-slate-900">
+                {isOwnCapitalView ? 'Your Tier Sheets (Your Capital)' : 'Fund Tier Sheets'}
+              </h2>
               <p className="mt-1 text-sm text-slate-500">
-                Access your secure, institutional-grade quarterly performance reports. Each tier sheet contains aggregated returns, risk gating summaries, and GMM cluster attribution analysis.
+                {isOwnCapitalView
+                  ? 'Quarterly tier sheets made on your own capital, with all metrics on your capital. A quarter report appears after that quarter is complete (for example Q1 Jan-Mar appears in April).'
+                  : 'Fund quarterly tier sheets for each completed quarter (for example Q1 Jan-Mar appears in April, Q2 Apr-Jun appears in July). Fund-level numbers only.'}
               </p>
             </div>
 
@@ -1440,13 +1515,15 @@ export default function UnifiedClientPortal() {
               <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 shadow-sm">
                 Loading your assigned reports from Supabase...
               </div>
-            ) : reports.length === 0 ? (
+            ) : visibleReports.length === 0 ? (
               <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 shadow-sm">
-                No reports have been distributed to your account yet.
+                {isOwnCapitalView
+                  ? 'No tier sheets for your account yet. Your first quarterly report will appear after the quarter is complete.'
+                  : 'First quarterly report will be available after Q1 2027 (Jan-Mar) ends.'}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                {reports.map((report) => {
+                {visibleReports.map((report) => {
                   const isBusy = busyReportId === report.id;
                   const isNew = report.status !== 'Viewed';
 
@@ -1515,9 +1592,9 @@ export default function UnifiedClientPortal() {
         )}
 
         {/* ========================================================================= */}
-        {/* VIEW 4: APPOINTMENT (CONSULTATION & INITIAL INVESTMENT)                   */}
+        {/* VIEW: BOOK A MEETING                                                      */}
         {/* ========================================================================= */}
-        {activeTab === 'appointment' && (
+        {effectiveActiveTab === 'appointment' && (
           <AppointmentTab
             userId={userId}
             userEmail={userEmail}

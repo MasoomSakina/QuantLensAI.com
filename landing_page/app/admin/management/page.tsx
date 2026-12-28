@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createClient } from '@/lib/supabaseClient';
+import { CLIENT_TYPE_LABELS, ClientType, normalizeClientType } from '@/lib/roles';
 
 interface ProfileUser {
   id: string;
@@ -10,7 +11,7 @@ interface ProfileUser {
   role: string;
   capital: number | null;
   status: string;
-  client_type?: 'viewer' | 'investor' | null;
+  client_type?: ClientType | null;
   initial_capital?: number | null;
   investment_start_date?: string | null;
   investment_unit_price?: number | null;
@@ -35,6 +36,7 @@ export default function AdminManagementPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editCapitalValue, setEditCapitalValue] = useState<string>('');
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [savingRoleId, setSavingRoleId] = useState<string | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -266,6 +268,38 @@ export default function AdminManagementPage() {
     setSavingId(null);
   };
 
+  const handleClientTypeChange = async (user: ProfileUser, nextType: ClientType) => {
+    if (normalizeClientType(user.client_type) === nextType) return;
+    setSavingRoleId(user.id);
+    setErrorMsg('');
+    setInfoMsg('');
+    const { data: updated, error } = await supabase
+      .from('profiles')
+      .update({ client_type: nextType })
+      .eq('id', user.id)
+      .select('id');
+    setSavingRoleId(null);
+    if (error || !updated || updated.length === 0) {
+      setErrorMsg(
+        error
+          ? `Failed to set role: ${error.message}. If this mentions a check constraint, run the roles/tabs migration SQL first.`
+          : 'Could not update role (check Admin UPDATE RLS policy on profiles).'
+      );
+      return;
+    }
+    setUsers((prev) =>
+      prev.map((u) => (u.id === user.id ? { ...u, client_type: nextType } : u))
+    );
+    setInfoMsg(
+      `${getDisplayName(user)} is now ${CLIENT_TYPE_LABELS[nextType]}.` +
+        (nextType === 'first_time_investor'
+          ? ' They will see the Baseline Principal Investment tab.'
+          : nextType === 'investor'
+          ? ' They will see Add Investment or Withdrawal.'
+          : ' They will see Dashboard, Reporting, and Book a Meeting.')
+    );
+  };
+
   const handleDeleteUser = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
     setDeletingId(id);
@@ -453,7 +487,7 @@ export default function AdminManagementPage() {
             System Entities &amp; Capital Allocation
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage administrative access, promote Viewers to Investors, adjust client capital deposits, or remove clients.
+            Manage administrative access, set each person as Visitor, First-Time Investor, or Investor, adjust client capital deposits, or remove clients.
           </p>
         </div>
 
@@ -469,7 +503,7 @@ export default function AdminManagementPage() {
 
       {tierMigrationMissing && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
-          Client tier columns (<code className="font-mono">client_type</code>, <code className="font-mono">initial_capital</code>) are not yet present in <code className="font-mono">public.profiles</code>. Run the Supabase migration SQL to enable <strong>Viewer / Investor</strong> badges and <strong>Activate Investor</strong>.
+          Client tier columns (<code className="font-mono">client_type</code>, <code className="font-mono">initial_capital</code>) are not yet present in <code className="font-mono">public.profiles</code>. Run the Supabase migration SQL to enable <strong>Visitor / First-Time Investor / Investor</strong> badges and role setting.
         </div>
       )}
 
@@ -599,7 +633,7 @@ export default function AdminManagementPage() {
                 <th className="py-3.5 px-3">Name</th>
                 <th className="py-3.5 px-3">Email</th>
                 <th className="py-3.5 px-3 text-center">Role</th>
-                <th className="py-3.5 px-3 text-center">Tier</th>
+                <th className="py-3.5 px-3 text-center">Role (Tier)</th>
                 <th className="py-3.5 px-3 text-right">Capital</th>
                 <th className="py-3.5 px-4 text-right">Actions</th>
               </tr>
@@ -679,14 +713,32 @@ export default function AdminManagementPage() {
                         ) : tierMigrationMissing ? (
                           <span className="text-slate-400 text-[11px]">—</span>
                         ) : (
-                          <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-                              isInvestor
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                            }`}
-                          >
-                            {isInvestor ? 'Investor' : 'Viewer'}
+                          <span className="inline-flex flex-col items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                                isInvestor
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : user.client_type === 'first_time_investor'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {CLIENT_TYPE_LABELS[normalizeClientType(user.client_type)]}
+                            </span>
+                            <select
+                              aria-label={`Set role for ${getDisplayName(user)}`}
+                              value={normalizeClientType(user.client_type)}
+                              disabled={savingRoleId === user.id}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                handleClientTypeChange(user, e.target.value as ClientType)
+                              }
+                              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 focus:border-[#0F766E] focus:outline-none disabled:opacity-50"
+                            >
+                              <option value="viewer">Visitor</option>
+                              <option value="first_time_investor">First-Time Investor</option>
+                              <option value="investor">Investor</option>
+                            </select>
                           </span>
                         )}
                       </td>
@@ -773,7 +825,7 @@ export default function AdminManagementPage() {
                                 {!tierMigrationMissing && !isInvestor && (
                                   <button
                                     type="button"
-                                    title="Activate Investor (promote from Viewer)"
+                                    title="Activate Investor (record approved baseline deposit)"
                                     onClick={(e) => openActivateModal(e, user)}
                                     className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-semibold shadow-sm transition whitespace-nowrap"
                                   >
@@ -886,7 +938,7 @@ export default function AdminManagementPage() {
               </div>
 
               <p className="text-[11px] text-slate-500 leading-relaxed">
-                Submitting inserts an <strong>approved</strong> initial deposit into <code className="font-mono">capital_requests</code> (<code className="font-mono">is_initial = true</code>), triggering automatic promotion from <strong>Viewer</strong> to <strong>Investor</strong>.
+                Submitting inserts an <strong>approved</strong> initial deposit into <code className="font-mono">capital_requests</code> (<code className="font-mono">is_initial = true</code>), triggering automatic promotion to <strong>Investor</strong>.
               </p>
 
               <div className="flex items-center justify-end gap-2 pt-2">

@@ -2,6 +2,18 @@
 
 import { useState, useEffect, useMemo, useId, useCallback } from 'react';
 import { createClient } from '@/lib/supabaseClient';
+import {
+  CLIENT_TYPE_LABELS,
+  ClientType,
+  EFFECTIVE_DATE_NOTE,
+  PROOF_ACCEPT,
+  REQUEST_RECEIVED_NOTE,
+  effectiveDateNextMonthFirst,
+  normalizeClientType,
+  todayIsoUTC,
+  uploadProofFile,
+  validateProofFile,
+} from '@/lib/roles';
 
 export interface CapitalEquityPoint {
   trade_num: number;
@@ -33,6 +45,9 @@ interface CapitalRequestRow {
   reviewed_at: string | null;
   created_at: string;
   is_initial?: boolean;
+  effective_date?: string | null;
+  proof_file_path?: string | null;
+  proof_file_name?: string | null;
 }
 
 interface ProfileMetaRow {
@@ -41,7 +56,7 @@ interface ProfileMetaRow {
   email?: string | null;
   role: string | null;
   status: string | null;
-  client_type: 'viewer' | 'investor' | null;
+  client_type: ClientType | null;
   initial_capital: number | string | null;
   investment_start_date: string | null;
   investment_unit_price: number | string | null;
@@ -52,7 +67,7 @@ interface ClientOption {
   id: string;
   name: string;
   email: string;
-  client_type: 'viewer' | 'investor';
+  client_type: ClientType;
 }
 
 interface NormalizedTx {
@@ -86,7 +101,7 @@ interface WithdrawInvestTabProps {
   equityCurve: CapitalEquityPoint[];
   isSynced: boolean;
   userRole?: 'client' | 'admin';
-  clientType?: 'viewer' | 'investor';
+  clientType?: ClientType;
   initialCapital?: number;
   investorStartDate?: string | null;
   investorUnitPrice?: number;
@@ -187,9 +202,14 @@ function simulateInvestorLedger(
   rawCurve: CapitalEquityPoint[],
   txList: NormalizedTx[]
 ) {
-  if (txList.length === 0) return null;
+  // Approved deposits settle on their effective date (1st of next month).
+  // Until that date arrives the money is in the fund but not yet added to
+  // the investor account, so it must not count in balance or totals.
+  const todayIso = todayIsoUTC();
+  const dueTxs = txList.filter((t) => !(t.type === 'deposit' && t.date > todayIso));
+  if (dueTxs.length === 0) return null;
   const safeBase = basePrincipal > 0 ? basePrincipal : 100000;
-  const sorted = [...txList].sort((a, b) => {
+  const sorted = [...dueTxs].sort((a, b) => {
     if (a.date !== b.date) return a.date.localeCompare(b.date);
     if (a.afterTradeNum !== b.afterTradeNum) return a.afterTradeNum - b.afterTradeNum;
     return a.createdAt.localeCompare(b.createdAt);
@@ -366,6 +386,8 @@ export default function WithdrawInvestTab({
   const [pendingAction, setPendingAction] = useState<'withdraw_20' | 'withdraw_all' | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [depositProofFile, setDepositProofFile] = useState<File | null>(null);
+  const [withdrawProofFile, setWithdrawProofFile] = useState<File | null>(null);
 
   const safeBasePrincipal = basePrincipal > 0 ? basePrincipal : 100000;
   const currentStrategyBal = strategyBalance > 0 ? strategyBalance : safeBasePrincipal;
@@ -380,8 +402,9 @@ export default function WithdrawInvestTab({
   const effectiveReplayDate = syncedReplayDate || new Date().toISOString().slice(0, 10);
 
   const isAdmin = (profileMeta?.role ?? propUserRole) === 'admin';
-  const effectiveClientType: 'viewer' | 'investor' =
-    (profileMeta?.client_type ?? propClientType) === 'investor' ? 'investor' : 'viewer';
+  const effectiveClientType: ClientType = normalizeClientType(
+    profileMeta?.client_type ?? propClientType
+  );
   const isInvestor = !isAdmin && effectiveClientType === 'investor';
 
   const selectedClient = useMemo(
@@ -447,14 +470,14 @@ export default function WithdrawInvestTab({
             id: c.id,
             name,
             email,
-            client_type: c.client_type === 'investor' ? 'investor' : 'viewer',
+            client_type: normalizeClientType(c.client_type),
           };
         });
         setAllClients(options);
         setSelectedClientId((prev) => {
           if (prev && options.some((o) => o.id === prev)) return prev;
-          const firstViewer = options.find((o) => o.client_type === 'viewer');
-          return firstViewer?.id || options[0]?.id || '';
+          const firstNonInvestor = options.find((o) => o.client_type !== 'investor');
+          return firstNonInvestor?.id || options[0]?.id || '';
         });
 
         const approvedRows = (!reqRes.error && Array.isArray(reqRes.data)
@@ -640,9 +663,12 @@ export default function WithdrawInvestTab({
     if (isInvestor) {
       const sim = simulateInvestorLedger(safeBasePrincipal, equityCurve, personalApprovedTxs);
       if (sim) {
-        const refDate = hasCurveDate ? effectiveReplayDate : '';
-        const monthsElapsed =
-          refDate ? computeCompletedMonths(sim.firstDepositDate, refDate) : 0;
+        // 12-month lock is counted from the effective date the baseline was
+        // added to the account (investment_start_date), to today.
+        const lockStartDate =
+          normalizeDateIso(profileMeta?.investment_start_date ?? propStartDate) ||
+          sim.firstDepositDate;
+        const monthsElapsed = computeCompletedMonths(lockStartDate, todayIsoUTC());
         return {
           mode: 'investor' as const,
           initialPrincipal: sim.initialPrincipal,
@@ -652,11 +678,10 @@ export default function WithdrawInvestTab({
           currentValue: sim.currentValue,
           totalProfit: sim.totalProfit,
           roiPct: sim.roiPct,
-          startDate: sim.firstDepositDate,
+          startDate: lockStartDate,
           monthsElapsed,
-          unlockDate: addMonthsIso(sim.firstDepositDate, LOCK_MONTHS),
-          isUnlocked:
-            isSynced && hasCurveDate && monthsElapsed >= LOCK_MONTHS && sim.currentValue > 0,
+          unlockDate: addMonthsIso(lockStartDate, LOCK_MONTHS),
+          isUnlocked: monthsElapsed >= LOCK_MONTHS && sim.currentValue > 0,
           curve: sim.curveOut,
         };
       }
@@ -680,7 +705,6 @@ export default function WithdrawInvestTab({
   }, [
     isAdmin,
     isInvestor,
-    isSynced,
     hasCurveDate,
     pooledBuckets,
     safeBasePrincipal,
@@ -689,6 +713,8 @@ export default function WithdrawInvestTab({
     strategyStartDate,
     effectiveReplayDate,
     personalApprovedTxs,
+    profileMeta,
+    propStartDate,
   ]);
 
   const partialWithdrawAmount = Math.round(ledger.currentValue * 0.2 * 100) / 100;
@@ -804,7 +830,7 @@ export default function WithdrawInvestTab({
     return { yTicks, mapped, pathD, areaPoints };
   }, [ledger.curve, ledger.totalDeposited]);
 
-  const submitRequest = async (type: RequestType, amount: number): Promise<boolean> => {
+  const submitRequest = async (type: RequestType, amount: number, proofFile?: File | null): Promise<boolean> => {
     setNotice(null);
     if (!Number.isFinite(amount) || amount <= 0) {
       setNotice({ kind: 'error', text: 'Please enter a valid dollar amount greater than $0.' });
@@ -850,8 +876,24 @@ export default function WithdrawInvestTab({
       }
     }
 
+    if (proofFile) {
+      const proofError = validateProofFile(proofFile);
+      if (proofError) {
+        setNotice({ kind: 'error', text: proofError });
+        return false;
+      }
+    } else if (!isAdmin && type === 'deposit') {
+      setNotice({
+        kind: 'error',
+        text: 'Please upload proof of your investment (PNG, JPG, or PDF only).',
+      });
+      return false;
+    }
+
     setSubmitting(true);
     try {
+      const proof = proofFile ? await uploadProofFile(supabase, userId, proofFile) : null;
+      const effectiveDate = type === 'deposit' ? effectiveDateNextMonthFirst() : null;
       const payloadBase = {
         user_id: targetUserId,
         user_email: targetEmail,
@@ -866,9 +908,18 @@ export default function WithdrawInvestTab({
       let { error } = await supabase.from('capital_requests').insert({
         ...payloadBase,
         ...(shouldMarkInitial ? { is_initial: true } : {}),
+        ...(effectiveDate ? { effective_date: effectiveDate } : {}),
+        ...(proof || {}),
       });
 
       if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        if (proof) {
+          setNotice({
+            kind: 'error',
+            text: 'Proof columns are not in Supabase yet. Please run the roles/tabs migration SQL, then try again.',
+          });
+          return false;
+        }
         const retry = await supabase.from('capital_requests').insert(payloadBase);
         error = retry.error;
       }
@@ -893,10 +944,16 @@ export default function WithdrawInvestTab({
         text: isAdmin
           ? `${formatCurrency(amount)} investment request for ${targetEmail} sent to the Admin Approval Queue.`
           : type === 'deposit'
-          ? `${formatCurrency(amount)} investment request sent to the Admin Approval Queue.`
-          : `${requestTypeLabel(type)} request (${formatCurrency(amount)}) sent to the Admin Approval Queue.`,
+          ? `${REQUEST_RECEIVED_NOTE} Your ${formatCurrency(amount)} investment will be added to your account from ${formatDisplayDate(effectiveDate)} after approval.`
+          : REQUEST_RECEIVED_NOTE,
       });
       return true;
+    } catch (err: unknown) {
+      setNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Request failed. Please try again.',
+      });
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -909,8 +966,11 @@ export default function WithdrawInvestTab({
       setNotice({ kind: 'error', text: 'Enter a valid deposit amount (e.g., 1000).' });
       return;
     }
-    const ok = await submitRequest('deposit', cleaned);
-    if (ok) setDepositInput('');
+    const ok = await submitRequest('deposit', cleaned, depositProofFile);
+    if (ok) {
+      setDepositInput('');
+      setDepositProofFile(null);
+    }
   };
 
   const handleConfirmWithdrawal = async (type: 'withdraw_20' | 'withdraw_all') => {
@@ -923,8 +983,11 @@ export default function WithdrawInvestTab({
       return;
     }
     const amt = type === 'withdraw_20' ? partialWithdrawAmount : fullWithdrawAmount;
-    const ok = await submitRequest(type, amt);
-    if (ok) setPendingAction(null);
+    const ok = await submitRequest(type, amt, withdrawProofFile);
+    if (ok) {
+      setPendingAction(null);
+      setWithdrawProofFile(null);
+    }
   };
 
   const handleCancelPending = async (id: string) => {
@@ -949,20 +1012,8 @@ export default function WithdrawInvestTab({
   };
 
   const depositDisabled = submitting || (isAdmin && allClients.length === 0);
-  const depositHeading = isAdmin
-    ? 'Start Investing (For Client)'
-    : isInvestor
-    ? 'Increase Your Investment'
-    : 'Start Investing';
-  const depositButtonLabel = submitting
-    ? 'Submitting...'
-    : isAdmin
-    ? selectedClient?.client_type === 'investor'
-      ? '+ Add Investment'
-      : '+ Request Start'
-    : isInvestor
-    ? '+ Add Investment'
-    : '+ Request Start';
+  const depositHeading = isAdmin ? 'Add Investment (For Client)' : 'Add Investment';
+  const depositButtonLabel = submitting ? 'Submitting...' : '+ Add Investment';
 
   const showPendingConfirm =
     Boolean(pendingAction) && !isAdmin && isInvestor && ledger.isUnlocked && !pendingWithdrawExists;
@@ -993,7 +1044,7 @@ export default function WithdrawInvestTab({
             )}
             {!isAdmin && !isInvestor && !loading && (
               <p className="mt-0.5 text-xs text-slate-500">
-                No active investment yet. Submit an initial deposit request below or book an Appointment to get started.
+                No active investment yet.
               </p>
             )}
           </div>
@@ -1148,8 +1199,8 @@ export default function WithdrawInvestTab({
                 <h2 className="text-base font-bold text-slate-900">{depositHeading}</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {isAdmin
-                    ? 'Submit a capital request for a client or viewer account to keep Our Capital intact.'
-                    : 'Request to add capital to grow your proportional share of strategy profits.'}
+                    ? 'Submit a capital request for a client account to keep Our Capital intact.'
+                    : 'Add capital to grow your proportional share of strategy profits.'}
                 </p>
               </div>
             </div>
@@ -1173,7 +1224,7 @@ export default function WithdrawInvestTab({
                   >
                     {allClients.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.email}) — {c.client_type === 'investor' ? 'Investor' : 'Viewer'}
+                        {c.name} ({c.email}) — {CLIENT_TYPE_LABELS[c.client_type]}
                       </option>
                     ))}
                   </select>
@@ -1213,6 +1264,35 @@ export default function WithdrawInvestTab({
             </div>
 
             <div>
+              <label htmlFor="ql-deposit-proof" className="block text-xs font-bold text-slate-700 mb-1.5">
+                Upload Proof of Investment (PNG, JPG, or PDF only, max 10 MB){isAdmin ? ' — optional for admin' : ''}
+              </label>
+              <input
+                id="ql-deposit-proof"
+                type="file"
+                accept={PROOF_ACCEPT}
+                disabled={depositDisabled}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  if (file) {
+                    const err = validateProofFile(file);
+                    if (err) {
+                      setNotice({ kind: 'error', text: err });
+                      setDepositProofFile(null);
+                      e.target.value = '';
+                      return;
+                    }
+                  }
+                  setDepositProofFile(file);
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-[#0F766E] file:px-3 file:py-1.5 file:text-xs file:font-bold file:text-white disabled:bg-slate-50"
+              />
+              {depositProofFile && (
+                <p className="mt-1.5 text-[11px] text-slate-500">Selected: {depositProofFile.name}</p>
+              )}
+            </div>
+
+            <div>
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
                 Quick Amounts
               </p>
@@ -1233,7 +1313,7 @@ export default function WithdrawInvestTab({
           </div>
 
           <p className="border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-            Requests go to the Admin Approval Queue. New deposits enter at the approved unit price ({currentUnitPrice.toFixed(4)} current) so prior strategy gains are preserved.
+            {EFFECTIVE_DATE_NOTE} Received: {formatDisplayDate(todayIsoUTC())} · Added to your account: {formatDisplayDate(effectiveDateNextMonthFirst())}. Requests go to the Admin Approval Queue.
           </p>
         </form>
 
@@ -1307,6 +1387,31 @@ export default function WithdrawInvestTab({
                     ? `Confirm 20% withdrawal request for ${formatCurrency(partialWithdrawAmount)}?`
                     : `Confirm full (100%) withdrawal request for ${formatCurrency(fullWithdrawAmount)}?`}
                 </p>
+                <div>
+                  <label htmlFor="ql-withdraw-proof" className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Upload Proof (optional, PNG, JPG, or PDF only, max 10 MB)
+                  </label>
+                  <input
+                    id="ql-withdraw-proof"
+                    type="file"
+                    accept={PROOF_ACCEPT}
+                    disabled={submitting}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file) {
+                        const err = validateProofFile(file);
+                        if (err) {
+                          setNotice({ kind: 'error', text: err });
+                          setWithdrawProofFile(null);
+                          e.target.value = '';
+                          return;
+                        }
+                      }
+                      setWithdrawProofFile(file);
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-[#0F766E] file:px-3 file:py-1 file:text-xs file:font-bold file:text-white"
+                  />
+                </div>
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
@@ -1363,7 +1468,9 @@ export default function WithdrawInvestTab({
               ? 'You already have a pending withdrawal request awaiting admin review.'
               : isAdmin
               ? 'Withdrawals are disabled inside Admin pooled overview.'
-              : 'All withdrawals require admin approval before funds are deducted.'}
+              : !ledger.isUnlocked && ledger.unlockDate
+              ? `Withdrawal is locked until you complete 12 months. Withdrawal opens on ${formatDisplayDate(ledger.unlockDate)}. Add Investment is still open.`
+              : 'After admin approval, the amount is cut from your portfolio and you receive it within 2 to 5 working business days.'}
           </p>
         </div>
       </div>
@@ -1526,6 +1633,16 @@ export default function WithdrawInvestTab({
                     )}
                     <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
                       {requestTypeLabel(r.request_type)}
+                      {r.effective_date && (
+                        <span className="block text-[10px] font-medium text-slate-500">
+                          Added to account: {formatDisplayDate(r.effective_date)}
+                        </span>
+                      )}
+                      {r.proof_file_name && (
+                        <span className="block text-[10px] font-medium text-slate-500">
+                          Proof: {r.proof_file_name}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 font-mono font-bold text-slate-800 whitespace-nowrap">
                       {formatCurrency(Number(r.settled_amount ?? r.amount) || 0)}
