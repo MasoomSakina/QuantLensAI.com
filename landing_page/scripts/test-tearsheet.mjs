@@ -9,6 +9,8 @@ import {
   formatUsd,
   parseTearsheetPayload,
   scaleTearsheetStats,
+  tearsheetCacheKey,
+  toClientTearsheetState,
 } from '../lib/tearsheet.ts';
 
 const sample = {
@@ -113,5 +115,60 @@ assert.equal(capitalAtQuarterStart(txs, '2027-01-01'), 800);
 assert.equal(capitalAtQuarterStart(txs, '2027-04-01'), 1300);
 assert.equal(capitalAtQuarterStart([], '2027-01-01', 1000, '2027-01-01'), 1000);
 assert.equal(capitalAtQuarterStart([], '2027-01-01', 1000, '2027-02-01'), 0);
+
+// account_id: opaque string top-level, internal only
+const withAccount = classifyTearsheetResponse(200, {
+  ...sample,
+  account_id: 'fund-acct-01',
+});
+assert.equal(withAccount.kind, 'ready');
+assert.equal(withAccount.payload.account_id, 'fund-acct-01');
+// Stripped from client-facing state, other fields intact
+const clientState = toClientTearsheetState(withAccount);
+assert.equal('account_id' in clientState.payload, false);
+assert.equal(clientState.payload.quarter_label, '2026 Q3');
+assert.equal(clientState.payload.stats.total_closed_trades, 47);
+// Cache keyed by (account_id, quarter)
+assert.equal(tearsheetCacheKey(withAccount.payload), 'fund-acct-01:2026 Q3');
+assert.notEqual(
+  tearsheetCacheKey({ ...withAccount.payload, account_id: 'other-acct' }),
+  tearsheetCacheKey(withAccount.payload)
+);
+// Number from an older payload normalises to string; absence tolerated
+assert.equal(
+  parseTearsheetPayload({ ...sample, account_id: 12345 }).account_id,
+  '12345'
+);
+assert.equal(parseTearsheetPayload(sample).account_id, undefined);
+assert.equal(classifyTearsheetResponse(200, sample).kind, 'ready');
+// Null before fund account defined → not-configured, never ready/no-trades
+assert.equal(
+  parseTearsheetPayload({ ...sample, account_id: null }).account_id,
+  null
+);
+assert.equal(
+  classifyTearsheetResponse(200, { ...sample, account_id: null }).kind,
+  'not_configured'
+);
+assert.equal(
+  classifyTearsheetResponse(200, {
+    ...sample,
+    account_id: null,
+    total_closed_trades: 0,
+    stats: null,
+  }).kind,
+  'not_configured'
+);
+// No-trades with account_id also stripped for clients
+const noTradesClient = toClientTearsheetState(
+  classifyTearsheetResponse(200, {
+    ...sample,
+    account_id: 'fund-acct-01',
+    total_closed_trades: 0,
+    stats: null,
+  })
+);
+assert.equal(noTradesClient.kind, 'no_trades');
+assert.equal('account_id' in noTradesClient.payload, false);
 
 console.log('tearsheet tests: all passed');

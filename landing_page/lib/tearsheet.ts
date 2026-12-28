@@ -7,6 +7,24 @@
 // arrive as numbers like -0.76 meaning -0.76% (add the % sign, never
 // divide by 100). Portfolio-level only: no strategy names, timeframes,
 // ML fields, or trade-level data exist in this payload.
+//
+// account_id (settled with Aman 28 Dec 2026): every web-role payload
+// carries a top-level opaque string account_id (never the raw MT5
+// login). Pinning is entirely server-side from the web token — the web
+// app is pinned to the one fund account, other accounts are invisible
+// to the web role, and no account_id query parameter is accepted from
+// the web app (a mismatched parameter is ignored engine-side; our
+// proxy never forwards a browser-supplied one). Dashboard role sees
+// all accounts with an internal filter (not built in this web app);
+// the web role never gets a selector. account_id is admin/internal
+// only: it is stripped before any client-facing response and never
+// shown on client tearsheets. Cached tearsheets are keyed by
+// (account_id, quarter). Dashboard/internal filter param is also
+// account_id (omitted = all dashboard-visible; unknown id → 404
+// {"detail":"unknown account_id"}) — web app must not expose or use
+// that selector. Before the fund account is defined, web payloads
+// carry account_id: null (never omitted, never a placeholder); null
+// is treated as not-configured and never cached under a null key.
 
 export interface TearsheetStats {
   net_profit_pct: number | null;
@@ -36,6 +54,11 @@ export interface TearsheetPayload {
   // Echoes the authenticated role ("web" or dashboard superset token).
   // The template must never depend on this value.
   role: string;
+  // Opaque fund account id, server/internal only; null before the fund
+  // account is defined. Optional here only to tolerate older payloads;
+  // settled contract always sends string or null. Must be stripped
+  // before any client-facing response.
+  account_id?: string | null;
   schema_version: string;
   quarter_label: string;
   quarter_start: string;
@@ -118,8 +141,21 @@ export function parseTearsheetPayload(value: unknown): TearsheetPayload | null {
     stats = parsed;
   }
 
+  // Settled type is an opaque string; a finite number from an older
+  // payload is normalised to string, absence is tolerated.
+  const rawAccountId = value.account_id;
+  const accountId =
+    rawAccountId === null
+      ? null
+      : typeof rawAccountId === 'string' && rawAccountId.trim()
+        ? rawAccountId.trim()
+        : typeof rawAccountId === 'number' && Number.isFinite(rawAccountId)
+          ? String(rawAccountId)
+          : undefined;
+
   return {
     role: typeof value.role === 'string' ? value.role : '',
+    ...(accountId !== undefined ? { account_id: accountId } : {}),
     schema_version:
       typeof value.schema_version === 'string' ? value.schema_version : '',
     quarter_label: quarterLabel,
@@ -154,8 +190,31 @@ export function classifyTearsheetResponse(
   if (status !== 200) return { kind: 'unavailable' };
   const payload = parseTearsheetPayload(body);
   if (!payload) return { kind: 'unavailable' };
+  // Fund account not defined yet: not-configured, and (in the proxy)
+  // never cached under a null key.
+  if (payload.account_id === null) return { kind: 'not_configured' };
   if (payload.stats === null) return { kind: 'no_trades', payload };
   return { kind: 'ready', payload };
+}
+
+/**
+ * Cache identity: cached tearsheets keyed by (account_id, quarter).
+ * Only call for ready/no-trades payloads — account_id null classifies
+ * as not_configured and must never be cached under a null key.
+ */
+export function tearsheetCacheKey(payload: TearsheetPayload): string {
+  return `${payload.account_id ?? 'legacy-no-account-id'}:${payload.quarter_label}`;
+}
+
+/**
+ * Client-facing copy of a state: account_id is admin/internal only and
+ * must never reach client tearsheets or the browser.
+ */
+export function toClientTearsheetState(state: TearsheetState): TearsheetState {
+  if (state.kind !== 'ready' && state.kind !== 'no_trades') return state;
+  const clientPayload = { ...state.payload };
+  delete clientPayload.account_id;
+  return { kind: state.kind, payload: clientPayload };
 }
 
 /** The only 4 fields scaled per client. Everything else renders as received. */
