@@ -8,6 +8,7 @@ import TradeHistoryFilter from '@/components/TradeHistoryFilter';
 import WithdrawInvestTab, { CapitalEquityPoint } from '@/components/WithdrawInvestTab';
 import AppointmentTab from '@/components/AppointmentTab';
 import BaselinePrincipalTab from '@/components/BaselinePrincipalTab';
+import QuarterlyTearsheet from '@/components/QuarterlyTearsheet';
 import { ClientType, normalizeClientType, todayIsoUTC } from '@/lib/roles';
 
 export const dynamic = 'force-dynamic';
@@ -63,6 +64,7 @@ interface ApprovedCapitalTx {
   settled_unit_price: number | string | null;
   settled_after_trade_num: number | null;
   settled_amount: number | string | null;
+  effective_date?: string | null;
   created_at: string;
 }
 
@@ -522,7 +524,7 @@ export default function UnifiedClientPortal() {
     const { data: reqData, error: reqErr } = await supabase
       .from('capital_requests')
       .select(
-        'id, request_type, amount, replay_date, unit_price, after_trade_num, status, settled_date, settled_unit_price, settled_after_trade_num, settled_amount, created_at'
+        'id, request_type, amount, replay_date, unit_price, after_trade_num, status, settled_date, settled_unit_price, settled_after_trade_num, settled_amount, effective_date, created_at'
       )
       .eq('user_id', userId)
       .eq('status', 'approved')
@@ -1579,6 +1581,17 @@ export default function UnifiedClientPortal() {
                   : 'Fund quarterly tier sheets for each completed quarter (for example Q1 Jan-Mar appears in April, Q2 Apr-Jun appears in July). Fund-level numbers only.'}
               </p>
             </div>
+
+            <QuarterlyTearsheet
+              ownCapital={isOwnCapitalView}
+              capitalTxs={approvedCapitalTxs.map((t) => ({
+                request_type: t.request_type,
+                amount: Number(t.settled_amount ?? t.amount) || 0,
+                date: t.effective_date || t.settled_date || t.replay_date || '',
+              }))}
+              initialCapital={initialCapital}
+              investmentStartDate={investorMeta.startDate}
+            />
 
             {reportsError && (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
