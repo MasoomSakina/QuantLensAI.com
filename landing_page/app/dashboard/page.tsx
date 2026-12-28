@@ -860,6 +860,57 @@ export default function UnifiedClientPortal() {
     }
 
     // 3. Default (Visitor / First-Time Investor, or Admin with 0 active investors) -> fund-level view
+    // Fund deployment starts 1 Jan 2027. For Visitor / First-Time Investor,
+    // never show pre-deployment demo/replay points (e.g. a 2018 curve date):
+    // only points on/after deployment count, and before any live point exists
+    // show the honest start state ($100,000 base, 0%). Admin keeps the raw
+    // benchmark view; investor own-capital and admin pooled views are above.
+    if (userRole !== 'admin') {
+      const DEPLOYMENT_DATE = '2027-01-01';
+      const liveCurve = rawCurve.filter(
+        (pt) => normalizeDateStr(pt.date || pt.label) >= DEPLOYMENT_DATE
+      );
+      const startPoint: EquityPoint = {
+        trade_num: 0,
+        label: DEPLOYMENT_DATE,
+        date: DEPLOYMENT_DATE,
+        balance: basePrincipal,
+        pnl: 0,
+        roi_pct: 0,
+      };
+      const curve =
+        liveCurve.length === 0
+          ? [startPoint]
+          : normalizeDateStr(liveCurve[0].date || liveCurve[0].label) > DEPLOYMENT_DATE
+          ? [startPoint, ...liveCurve]
+          : liveCurve;
+      const endBalance =
+        liveCurve.length > 0 ? liveCurve[liveCurve.length - 1].balance : basePrincipal;
+      const pnl = Math.round((endBalance - basePrincipal) * 100) / 100;
+      const roi = basePrincipal > 0 ? Math.round((pnl / basePrincipal) * 10000) / 100 : 0;
+      const kpis: PortfolioKPIs = {
+        invested_capital: fmtKpiUsd(basePrincipal, false),
+        invested_capital_num: basePrincipal,
+        current_balance: fmtKpiUsd(endBalance, false),
+        current_balance_exact: `$${endBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        current_balance_num: endBalance,
+        net_realized_pnl: fmtKpiUsd(pnl, true),
+        net_realized_pnl_exact: `${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        net_realized_pnl_num: pnl,
+        total_roi_pct: `${roi >= 0 ? '+' : ''}${roi.toFixed(2)}%`,
+        total_roi_num: roi,
+      };
+      return {
+        mode: 'benchmark' as const,
+        kpis,
+        curve,
+        baselineVal: basePrincipal,
+        subtitle:
+          liveCurve.length === 0
+            ? 'Fund deployment starts 1 Jan 2027.'
+            : 'Fund performance (whole fund) since 1 Jan 2027 deployment.',
+      };
+    }
     return {
       mode: 'benchmark' as const,
       kpis: pKpis,
@@ -1444,9 +1495,26 @@ export default function UnifiedClientPortal() {
 
             {/* Unified Replay-Synced Closed Trades Ledger (Latest 10 + Period Filter + Full CSV Export) */}
             <TradeHistoryFilter
-              replayDate={(portfolioData as unknown as { date?: string } | null)?.date || null}
-              totalReplayTrades={(portfolioData as unknown as { total_closed_trades_count?: number } | null)?.total_closed_trades_count ?? 0}
-              rollingTrades={rollingTrades}
+              replayDate={
+                portfolioView.mode === 'benchmark' && userRole !== 'admin'
+                  ? null
+                  : (portfolioData as unknown as { date?: string } | null)?.date || null
+              }
+              totalReplayTrades={
+                portfolioView.mode === 'benchmark' && userRole !== 'admin'
+                  ? rollingTrades.filter(
+                      (tr) => normalizeDateStr(tr.timestamp) >= '2027-01-01'
+                    ).length
+                  : (portfolioData as unknown as { total_closed_trades_count?: number } | null)
+                      ?.total_closed_trades_count ?? 0
+              }
+              rollingTrades={
+                portfolioView.mode === 'benchmark' && userRole !== 'admin'
+                  ? rollingTrades.filter(
+                      (tr) => normalizeDateStr(tr.timestamp) >= '2027-01-01'
+                    )
+                  : rollingTrades
+              }
             />
           </div>
         )}
