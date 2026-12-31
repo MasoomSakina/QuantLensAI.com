@@ -21,6 +21,9 @@ import csv
 import io
 import re
 import datetime
+import time
+import urllib.error
+import urllib.request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 
@@ -239,8 +242,141 @@ def root():
 # API Telemetry & Playback Controller Endpoints
 # =====================================================================
 
+
+# =====================================================================
+# FYP-Engine API connection (additive; playback/admin/risk unchanged)
+# Env: FYP_ENGINE_API_URL, FYP_ENGINE_WEB_TOKEN (Render backend only).
+# Optional: FYP_PORTAL_CAPITAL (default 10000),
+#           FYP_ENGINE_BASE_CAPITAL (default 10000).
+# When env is set, portfolio endpoints serve engine data (scaled);
+# engine 503/unreachable -> honest pending zeros, never synthetic.
+# When env is unset, legacy snapshot behaviour is untouched.
+# =====================================================================
+
+_engine_cache: Dict[str, Any] = {}
+
+def _engine_configured() -> bool:
+    return bool(os.environ.get("FYP_ENGINE_API_URL") and os.environ.get("FYP_ENGINE_WEB_TOKEN"))
+
+def _engine_get(path: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    hit = _engine_cache.get(path)
+    if hit and now - hit[0] < 30:
+        return hit[1]
+    url = os.environ["FYP_ENGINE_API_URL"].rstrip("/") + path
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {os.environ['FYP_ENGINE_WEB_TOKEN']}",
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+    _engine_cache[path] = (now, data)
+    return data
+
+def _engine_scale() -> tuple[float, float]:
+    portal = float(os.environ.get("FYP_PORTAL_CAPITAL", "10000"))
+    base = float(os.environ.get("FYP_ENGINE_BASE_CAPITAL", "10000"))
+    return portal, (portal / base if base else 1.0)
+
+def _engine_trade_rows() -> Optional[List[Dict[str, Any]]]:
+    rows, cursor = [], None
+    for _ in range(20):
+        q = "/trades?limit=1000" + (f"&cursor={cursor}" if cursor else "")
+        page = _engine_get(q)
+        if page is None:
+            return None
+        rows.extend(page.get("trades", []))
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
+    portal, scale = _engine_scale()
+    out, cum = [], 0.0
+    for i, tr in enumerate(rows, 1):
+        pnl = round(float(tr.get("pnl_usd") or 0.0) * scale, 2)
+        cum = round(cum + pnl, 2)
+        ts = str(tr.get("exit_ts") or tr.get("entry_ts") or "")
+        out.append({
+            "trade_num": i,
+            "date": ts[:10],
+            "timestamp": ts,
+            "symbol": tr.get("symbol"),
+            "realized_pnl": pnl,
+            "balance": round(portal + cum, 2),
+            "roi_pct": round((cum / portal) * 100.0, 2) if portal else 0.0,
+            "pnl_display": (f"+${pnl:,.2f}" if pnl >= 0 else f"-${abs(pnl):,.2f}"),
+            "is_positive": pnl >= 0,
+        })
+    return out
+
+def _engine_portfolio_data() -> Optional[Dict[str, Any]]:
+    metrics = _engine_get("/metrics")
+    rows = _engine_trade_rows()
+    if metrics is None or rows is None:
+        return None
+    portal, scale = _engine_scale()
+    pnl = round(float(metrics.get("pnl_usd") or 0.0) * scale, 2)
+    balance = round(portal + pnl, 2)
+    roi = round((pnl / portal) * 100.0, 2) if portal else 0.0
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    curve = [{"trade_num": 0, "balance": portal, "pnl": 0.0, "roi_pct": 0.0}]
+    curve += [{"trade_num": r["trade_num"], "balance": r["balance"],
+               "pnl": r["realized_pnl"], "roi_pct": r["roi_pct"]} for r in rows]
+    return {
+        "day_index": 0,
+        "date": today.isoformat(),
+        "display_date": today.strftime("%b %d, %Y"),
+        "formatted_day": "Live",
+        "trade_occurred_today": bool(rows and rows[-1]["date"] == today.isoformat()),
+        "total_closed_trades_count": int(metrics.get("closed_trades") or len(rows)),
+        "kpis": {
+            "invested_capital": f"${portal:,.0f}",
+            "invested_capital_num": portal,
+            "current_balance": f"${balance:,.0f}",
+            "current_balance_exact": f"${balance:,.2f}",
+            "current_balance_num": balance,
+            "net_realized_pnl": (f"+${pnl:,.0f}" if pnl >= 0 else f"-${abs(pnl):,.0f}"),
+            "net_realized_pnl_exact": (f"+${pnl:,.2f}" if pnl >= 0 else f"-${abs(pnl):,.2f}"),
+            "net_realized_pnl_num": pnl,
+            "total_roi_pct": f"{roi:+.2f}%",
+            "total_roi_num": roi,
+        },
+        "rolling_trades": list(reversed(rows[-10:])),
+        "equity_curve": curve,
+        "source": "fyp-engine",
+    }
+
+def _pending_portfolio_data() -> Dict[str, Any]:
+    portal, _ = _engine_scale()
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    return {
+        "day_index": 0, "date": today.isoformat(),
+        "display_date": today.strftime("%b %d, %Y"),
+        "formatted_day": "Pending", "trade_occurred_today": False,
+        "total_closed_trades_count": 0,
+        "kpis": {
+            "invested_capital": f"${portal:,.0f}", "invested_capital_num": portal,
+            "current_balance": f"${portal:,.0f}",
+            "current_balance_exact": f"${portal:,.2f}",
+            "current_balance_num": portal,
+            "net_realized_pnl": "+$0", "net_realized_pnl_exact": "+$0.00",
+            "net_realized_pnl_num": 0.0,
+            "total_roi_pct": "+0.00%", "total_roi_num": 0.0,
+        },
+        "rolling_trades": [],
+        "equity_curve": [{"trade_num": 0, "balance": portal, "pnl": 0.0, "roi_pct": 0.0}],
+        "source": "fyp-engine-pending",
+    }
+
 @app.get("/api/portfolio/current")
 def get_current_portfolio_snapshot():
+    if _engine_configured():
+        data = _engine_portfolio_data() or _pending_portfolio_data()
+        return {"status": "success", "is_playing": False,
+                "speed_seconds": engine.speed_seconds, "current_index": 0,
+                "total_days": 1, "data": data}
     snap = engine.current_portfolio_snapshot
     if not snap:
         raise HTTPException(status_code=503, detail="Portfolio snapshots not loaded.")
@@ -349,6 +485,7 @@ def _filter_trades(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     symbol: Optional[str] = None,
+    source_rows: Optional[List[Dict[str, Any]]] = None,
 ) -> tuple[List[Dict[str, Any]], Optional[str], Optional[str], str]:
     s_date = _validate_iso_date(start_date, "start_date")
     e_date = _validate_iso_date(end_date, "end_date")
@@ -356,7 +493,7 @@ def _filter_trades(
         raise HTTPException(status_code=400, detail="start_date must be on or before end_date.")
 
     sym_filter = (symbol or "ALL").strip().upper()
-    rows = engine.trade_history
+    rows = source_rows if source_rows is not None else engine.trade_history
     if s_date:
         rows = [t for t in rows if t.get("date", "") >= s_date]
     if e_date:
@@ -378,10 +515,13 @@ def get_filtered_trades(
     symbol: Optional[str] = Query("ALL", description="Clean symbol ticker or ALL"),
     order: str = Query("desc", pattern="^(asc|desc)$"),
 ):
-    if not engine.trade_history:
+    engine_rows = _engine_trade_rows() if _engine_configured() else None
+    if engine_rows is None and _engine_configured():
+        engine_rows = []
+    if engine_rows is None and not engine.trade_history:
         raise HTTPException(status_code=503, detail="Trade history not loaded. Run generate_portfolio_snapshots.py.")
 
-    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol)
+    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol, source_rows=engine_rows)
     ordered = list(reversed(filtered)) if order == "desc" else list(filtered)
 
     count = len(filtered)
@@ -398,7 +538,7 @@ def get_filtered_trades(
         "meta": {
             "available_start_date": engine.trade_meta.get("start_date"),
             "available_end_date": engine.trade_meta.get("end_date"),
-            "total_available_trades": len(engine.trade_history),
+            "total_available_trades": len(engine_rows) if engine_rows is not None else len(engine.trade_history),
             "years": engine.trade_meta.get("years", []),
             "symbols": engine.trade_meta.get("symbols", []),
             "applied_start_date": s_date or engine.trade_meta.get("start_date"),
@@ -428,10 +568,13 @@ def export_filtered_trades_csv(
     end_date: Optional[str] = Query(None),
     symbol: Optional[str] = Query("ALL"),
 ):
-    if not engine.trade_history:
+    engine_rows = _engine_trade_rows() if _engine_configured() else None
+    if engine_rows is None and _engine_configured():
+        engine_rows = []
+    if engine_rows is None and not engine.trade_history:
         raise HTTPException(status_code=503, detail="Trade history not loaded.")
 
-    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol)
+    filtered, s_date, e_date, sym_filter = _filter_trades(start_date, end_date, symbol, source_rows=engine_rows)
     buf = io.StringIO()
     buf.write("\ufeff")
     writer = csv.writer(buf)
